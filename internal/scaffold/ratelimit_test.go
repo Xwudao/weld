@@ -28,28 +28,28 @@ func TestAddRateLimitInstallsFilesAndConfig(t *testing.T) {
 		"internal/ratelimit/README.md",
 		"internal/config/ratelimit.go",
 		"internal/config/ratelimit_test.go",
-		"internal/httpserver/ratelimit.go",
-		"internal/httpserver/ratelimit_test.go",
+		"internal/middleware/ratelimit.go",
+		"internal/middleware/ratelimit_test.go",
 	} {
 		if _, err := os.Stat(filepath.Join(dir, path)); err != nil {
 			t.Errorf("expected %s: %v", path, err)
 		}
 	}
 	configGo := readFile(t, filepath.Join(dir, "internal/config/config.go"))
-	for _, want := range []string{"weld:ratelimit:installed", "RateLimit RateLimit `yaml:\"rate_limit\"`", "cfg.applyRateLimitEnv(l.lookupEnv)", "cfg.applyRateLimitDefaults()"} {
+	for _, want := range []string{"weld:ratelimit:installed", "RateLimit RateLimit `yaml:\"rate_limit\"`", "cfg.applyRateLimitEnv(l.lookupEnv)", "cfg.applyRateLimitDefaults()", "c.ValidateRateLimit()"} {
 		if !strings.Contains(configGo, want) {
 			t.Errorf("config.go is missing %q", want)
 		}
 	}
 	for _, path := range []string{"config.yml", "config.example.yml"} {
-		if body := readFile(t, filepath.Join(dir, path)); !strings.Contains(body, "rate_limit:") || !strings.Contains(body, "trusted_proxies: []") {
+		if body := readFile(t, filepath.Join(dir, path)); !strings.Contains(body, "rate_limit:") {
 			t.Errorf("%s has no rate_limit section:\n%s", path, body)
 		}
 	}
 	if readFile(t, filepath.Join(dir, "internal/httpserver/middleware.go")) != chainBefore {
 		t.Fatal("add ratelimit rewrote the project-owned middleware chain")
 	}
-	if !strings.Contains(strings.Join(result.Notes, "\n"), "RateLimitMiddleware") {
+	if !strings.Contains(strings.Join(result.Notes, "\n"), "middleware.RateLimit(cfg)") {
 		t.Fatalf("notes do not explain the wiring: %q", result.Notes)
 	}
 	file, ok := mustLoad(t, dir).FileEntry("internal/ratelimit/ratelimit.go")
@@ -107,24 +107,13 @@ func wireRateLimit(t *testing.T, dir string) {
 	t.Helper()
 	path := filepath.Join(dir, "internal/httpserver/middleware.go")
 	chain := readFile(t, path)
-	wired := strings.Replace(chain, `	return append(chain,
-		httpx.RequestID(),
-		httpx.AccessLog(logger),
+	wired := strings.Replace(chain, `
 		httpx.Recover(logger),
-	)
-`, `	chain = append(chain,
-		httpx.RequestID(),
-		httpx.AccessLog(logger),
+	}
+`, `
 		httpx.Recover(logger),
-	)
-	limit, err := RateLimitMiddleware(cfg)
-	if err != nil {
-		panic(err)
+		middleware.RateLimit(cfg),
 	}
-	if limit != nil {
-		chain = append(chain, limit)
-	}
-	return chain
 `, 1)
 	if wired == chain {
 		t.Fatalf("could not wire the rate limit into the shipped chain:\n%s", chain)

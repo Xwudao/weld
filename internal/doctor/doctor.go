@@ -111,6 +111,7 @@ func Run(req Request) *Result {
 
 	cfg := checkConfigFile(dir, manifest, add)
 	checkManagedFiles(dir, manifest, add)
+	checkUnmanagedPackageFiles(dir, manifest, req.Catalog, add)
 	checkModules(dir, manifest, add)
 	checkGoModule(dir, manifest, add)
 	checkToolchain(dir, manifest, cfg, req.LookPath, add)

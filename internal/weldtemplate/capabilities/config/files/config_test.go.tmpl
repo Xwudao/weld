@@ -381,3 +381,88 @@ func TestValidateCORSRejectsAnUnsafePolicy(t *testing.T) {
 		})
 	}
 }
+
+// TestTrustedProxiesLoadValidateAndResolve proves the trusted proxy list is
+// typed, readable from the environment, validated at load time and parsed into
+// prefixes: an untrusted address can never become trusted, and a typo fails
+// startup instead of silently widening the list.
+func TestTrustedProxiesLoadValidateAndResolve(t *testing.T) {
+	file := "http:\n  addr: \":8080\"\n  trusted_proxies: [\"10.0.0.0/8\", \"192.0.2.10\"]\n"
+	cfg, err := fakeLoader(map[string]string{DefaultPath: file}, nil).Load("")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	prefixes, err := cfg.TrustedProxyPrefixes()
+	if err != nil {
+		t.Fatalf("TrustedProxyPrefixes: %v", err)
+	}
+	if len(prefixes) != 2 || prefixes[0].String() != "10.0.0.0/8" || prefixes[1].String() != "192.0.2.10/32" {
+		t.Fatalf("prefixes = %v, want [10.0.0.0/8 192.0.2.10/32]", prefixes)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+
+	env := map[string]string{EnvHTTPTrustedProxies: "fd00::/8, 198.51.100.7"}
+	cfg, err = fakeLoader(map[string]string{DefaultPath: ""}, env).Load("")
+	if err != nil {
+		t.Fatalf("Load with environment: %v", err)
+	}
+	prefixes, err = cfg.TrustedProxyPrefixes()
+	if err != nil {
+		t.Fatalf("TrustedProxyPrefixes: %v", err)
+	}
+	if len(prefixes) != 2 || prefixes[0].String() != "fd00::/8" || prefixes[1].String() != "198.51.100.7/32" {
+		t.Fatalf("environment prefixes = %v", prefixes)
+	}
+
+	if cfg, err = fakeLoader(map[string]string{DefaultPath: ""}, map[string]string{EnvHTTPTrustedProxies: ""}).Load(""); err != nil {
+		t.Fatalf("Load with an empty environment value: %v", err)
+	}
+	if len(cfg.HTTP.TrustedProxies) != 0 {
+		t.Fatalf("an explicitly empty %s did not clear the list: %v", EnvHTTPTrustedProxies, cfg.HTTP.TrustedProxies)
+	}
+}
+
+// TestTrustedProxiesRejectAmbiguousEntries proves the parser refuses entries
+// that would silently trust more than written, and that a programmatic caller
+// which skips Validate trusts less rather than panicking.
+func TestTrustedProxiesRejectAmbiguousEntries(t *testing.T) {
+	cases := []struct {
+		name    string
+		entries []string
+		wantErr bool
+	}{
+		{"prefix", []string{"10.0.0.0/8"}, false},
+		{"single address", []string{"192.0.2.10"}, false},
+		{"ipv6 prefix", []string{"fd00::/8"}, false},
+		{"mapped ipv4 prefix", []string{"::ffff:192.0.2.0/120"}, false},
+		{"ambiguous mapped prefix", []string{"::ffff:0:0/90"}, true},
+		{"host bits set", []string{"10.0.0.1/8"}, true},
+		{"blank entry", []string{"10.0.0.0/8", " "}, true},
+		{"name instead of address", []string{"proxy.internal"}, true},
+		{"zone", []string{"fe80::1%eth0"}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &Config{HTTP: HTTP{Addr: DefaultHTTPAddr, TrustedProxies: tc.entries}}
+			err := cfg.Validate()
+			if tc.wantErr && err == nil {
+				t.Fatal("expected an error")
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if tc.wantErr {
+				if got := cfg.TrustedPrefixes(); len(got) >= len(tc.entries) {
+					t.Fatalf("TrustedPrefixes kept an invalid entry: %v", got)
+				}
+			}
+			for _, prefix := range cfg.TrustedPrefixes() {
+				if prefix != prefix.Masked() || prefix.Addr().Is4In6() {
+					t.Fatalf("TrustedPrefixes kept an unmasked or mapped prefix: %v", prefix)
+				}
+			}
+		})
+	}
+}

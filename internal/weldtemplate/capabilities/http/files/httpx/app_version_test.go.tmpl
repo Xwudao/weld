@@ -1,0 +1,51 @@
+package httpx
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestAppVersionStoresCleanedHeaders(t *testing.T) {
+	var version, build string
+	handler := AppVersion()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		version = AppVersionFrom(r.Context())
+		build = AppBuildFrom(r.Context())
+	}))
+
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.Header.Set(HeaderAppVersion, "  0.6.0 ")
+	request.Header.Set(HeaderAppBuild, "606")
+	handler.ServeHTTP(httptest.NewRecorder(), request)
+	if version != "0.6.0" || build != "606" {
+		t.Fatalf("stored version = %q, build = %q", version, build)
+	}
+
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+	if version != "" || build != "" {
+		t.Fatalf("absent headers stored %q / %q, want empty", version, build)
+	}
+	if got := AppVersionFrom(context.Background()); got != "" {
+		t.Fatalf("AppVersionFrom without the middleware = %q, want empty", got)
+	}
+}
+
+func TestAppVersionBoundsAndStripsTheHeader(t *testing.T) {
+	var stored string
+	handler := AppVersion()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stored = AppVersionFrom(r.Context())
+	}))
+
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.Header.Set(HeaderAppVersion, "0.6.0\x00\x1f"+strings.Repeat("9", 200))
+	handler.ServeHTTP(httptest.NewRecorder(), request)
+
+	if strings.ContainsAny(stored, "\x00\x1f") {
+		t.Fatalf("stored value kept control characters: %q", stored)
+	}
+	if len([]rune(stored)) != appHeaderMaxLength {
+		t.Fatalf("stored value length = %d, want %d", len([]rune(stored)), appHeaderMaxLength)
+	}
+}

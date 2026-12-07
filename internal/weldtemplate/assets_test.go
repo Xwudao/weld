@@ -751,6 +751,9 @@ func TestHTTPCapabilityShipsTheHelperToolkit(t *testing.T) {
 		"internal/httpx/router.go",
 		"internal/httpx/endpoint.go",
 		"internal/httpx/middleware.go",
+		"internal/httpx/client_ip.go",
+		"internal/httpx/user_agent.go",
+		"internal/httpx/app_version.go",
 		"internal/httpx/cors.go",
 		"internal/httpx/response_test.go",
 		"internal/httpx/bind_json_test.go",
@@ -761,6 +764,8 @@ func TestHTTPCapabilityShipsTheHelperToolkit(t *testing.T) {
 		"internal/httpx/cors_test.go",
 		"internal/httpserver/middleware.go",
 		"internal/httpserver/policy.go",
+		"internal/middleware/doc.go",
+		"internal/middleware/cors.go",
 	} {
 		if _, ok := paths[want]; !ok {
 			t.Errorf("http capability does not ship %s", want)
@@ -796,10 +801,24 @@ func TestHTTPCapabilityShipsTheHelperToolkit(t *testing.T) {
 		}
 	}
 	middlewareGo := read(paths["internal/httpx/middleware.go"])
-	for _, want := range []string{"type Middleware func(http.Handler) http.Handler", "func Chain(", "func RequestID()", "func AccessLog(", "func Recover("} {
+	for _, want := range []string{"type Middleware func(http.Handler) http.Handler", "func Chain(", "func RequestID()", "func AccessLog(", "func ObserveResponses(", "func Recover("} {
 		if !strings.Contains(middlewareGo, want) {
 			t.Errorf("httpx middleware.go is missing %q", want)
 		}
+	}
+	// The generic request metadata middleware lives in the toolkit, so a project
+	// does not have to patch a weld-owned payload file to resolve the caller.
+	for _, source := range []string{
+		paths["internal/httpx/client_ip.go"],
+		paths["internal/httpx/user_agent.go"],
+		paths["internal/httpx/app_version.go"],
+	} {
+		if body := read(source); !strings.Contains(body, "func ") || !strings.Contains(body, "http.Handler") {
+			t.Errorf("%s does not ship a net/http middleware", source)
+		}
+	}
+	if !strings.Contains(read(paths["internal/httpx/client_ip.go"]), "func ResolveClientIP(") {
+		t.Error("httpx/client_ip.go does not expose ResolveClientIP for code outside the chain")
 	}
 	routerGo := read(paths["internal/httpx/router.go"])
 	for _, want := range []string{"func NewRouter(", "func (r *Router) Group(", "func (r *Router) WithPolicy(", "func (r *Router) Require(", "func (r *Router) HandleFunc("} {
@@ -847,16 +866,19 @@ func TestHTTPCapabilityShipsTheHelperToolkit(t *testing.T) {
 	}
 
 	config := read(paths["internal/httpserver/middleware.go"])
-	for _, want := range []string{"func middlewareChain(", "httpx.CORS(", "httpx.RequestID()", "httpx.AccessLog(", "httpx.Recover(", "outer-to-inner"} {
+	for _, want := range []string{"func middlewareChain(", "middleware.CORS(cfg)", "httpx.RequestID()", "httpx.ClientIP(", "httpx.AccessLog(", "httpx.Recover(", "outer-to-inner"} {
 		if !strings.Contains(config, want) {
 			t.Errorf("httpserver/middleware.go is missing %q", want)
 		}
 	}
-	// CORS is installed from the typed configuration rather than hard-coded in
-	// the toolkit, so the project configures it in config.yml and the toolkit
-	// stays free of the project's config types.
-	if !strings.Contains(read(paths["internal/httpserver/middleware.go"]), "cfg.CORS.Enabled") {
-		t.Error("httpserver/middleware.go does not read the typed cors section")
+	// The chain file orders the stack; it carries no middleware implementation
+	// and no configuration translation. Those live in internal/middleware, where
+	// a capability can add its own and weld can still upgrade the toolkit.
+	if strings.Contains(config, "cfg.CORS") {
+		t.Error("httpserver/middleware.go translates configuration; the translation belongs to internal/middleware")
+	}
+	if !strings.Contains(read(paths["internal/middleware/cors.go"]), "cfg.CORS.Enabled") {
+		t.Error("internal/middleware/cors.go does not read the typed cors section")
 	}
 	if !strings.Contains(read(paths["internal/httpserver/handler.go"]), "httpx.Chain(middlewareChain(") {
 		t.Error("handler.go does not compose the configured middleware chain")

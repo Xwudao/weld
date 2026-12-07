@@ -1,0 +1,115 @@
+package httpx
+
+import (
+	"context"
+	"net"
+	"net/http"
+	"net/netip"
+	"strings"
+)
+
+type clientIPKey struct{}
+
+// PeerAddr returns the transport peer address of r as a bare address literal:
+// the host part of RemoteAddr, with any zone removed and an IPv4-mapped IPv6
+// address unmapped. It returns "" when RemoteAddr is not an address.
+//
+// It is the only address net/http guarantees, because a client controls every
+// forwarding header.
+func PeerAddr(r *http.Request) string {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err != nil {
+		host = strings.TrimSpace(r.RemoteAddr)
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return ""
+	}
+	return addr.WithZone("").Unmap().String()
+}
+
+// ResolveClientIP returns the client address for r: the transport peer, unless
+// that peer is in trusted and a forwarding header names the caller.
+//
+// Trust is a deployment decision, not a request one. A prefix in trusted says
+// "headers from this peer may be believed", so the proxy must strip or overwrite
+// whatever the client sent. With no trusted prefix (the default) the forwarding
+// headers are ignored entirely.
+//
+// X-Real-IP wins when it carries exactly one valid address, because it names the
+// caller explicitly. Otherwise the last X-Forwarded-For item is used: it is the
+// hop the trusted peer appended. Earlier items are never scanned for a caller,
+// because a proxy that appends without stripping lets a client invent them.
+func ResolveClientIP(r *http.Request, trusted []netip.Prefix) string {
+	peer := PeerAddr(r)
+	addr, err := netip.ParseAddr(peer)
+	if err != nil || !trustedPeer(addr, trusted) {
+		return peer
+	}
+	if real := r.Header.Values("X-Real-IP"); len(real) == 1 {
+		if ip, ok := forwardedIP(real[0]); ok {
+			return ip
+		}
+	}
+	if values := r.Header.Values("X-Forwarded-For"); len(values) > 0 {
+		last := values[len(values)-1]
+		if index := strings.LastIndexByte(last, ','); index >= 0 {
+			last = last[index+1:]
+		}
+		if ip, ok := forwardedIP(last); ok {
+			return ip
+		}
+	}
+	return peer
+}
+
+// ClientIP resolves the client address once for every request and stores it on
+// the context, so an access-log line, a rate-limit key and a handler all read
+// one address resolved the same way. It never rewrites RemoteAddr, so net/http
+// keeps its own view of the transport peer.
+//
+// Without trusted prefixes it still runs and stores the peer address, so
+// ClientIPFrom never has to distinguish "not installed" from "no proxy".
+func ClientIP(trusted ...netip.Prefix) Middleware {
+	trusted = append([]netip.Prefix(nil), trusted...)
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), clientIPKey{}, ResolveClientIP(r, trusted))))
+		})
+	}
+}
+
+// WithClientIP returns r carrying an already resolved client address, for a
+// caller that resolved it itself: a test, or an edge that authenticated the
+// caller. Prefer ClientIP in the chain.
+func WithClientIP(r *http.Request, ip string) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), clientIPKey{}, ip))
+}
+
+// ClientIPFrom returns the address ClientIP stored, or "" when the middleware is
+// not installed.
+func ClientIPFrom(ctx context.Context) string {
+	ip, _ := ctx.Value(clientIPKey{}).(string)
+	return ip
+}
+
+// trustedPeer reports whether addr is covered by one of the trusted prefixes.
+func trustedPeer(addr netip.Addr, trusted []netip.Prefix) bool {
+	for _, prefix := range trusted {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// forwardedIP parses one header value into a normalized address. A zoned
+// address is refused: a zone is meaningless for a remote caller and would make
+// the stored value ambiguous.
+func forwardedIP(value string) (string, bool) {
+	addr, err := netip.ParseAddr(strings.TrimSpace(value))
+	if err != nil || addr.Zone() != "" {
+		return "", false
+	}
+	return addr.Unmap().String(), true
+}

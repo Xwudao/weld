@@ -97,6 +97,69 @@ func TestAccessLogRecordsStatusWithoutTheBody(t *testing.T) {
 	}
 }
 
+// TestAccessLogRecordsTheResolvedClientAddress proves the log line carries the
+// address ClientIP resolved and refuses an arbitrary value a handler attached by
+// hand, so a handler cannot inject text into the log.
+func TestAccessLogRecordsTheResolvedClientAddress(t *testing.T) {
+	var sink bytes.Buffer
+	handler := Chain(RequestID(), ClientIP(), AccessLog(testLogger(&sink)))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.RemoteAddr = "203.0.113.9:4000"
+	request.Header.Set("X-Forwarded-For", "198.51.100.7")
+	handler.ServeHTTP(httptest.NewRecorder(), request)
+	if out := sink.String(); !strings.Contains(out, "client_ip=203.0.113.9") {
+		t.Errorf("access log did not carry the peer address:\n%s", out)
+	}
+
+	sink.Reset()
+	inject := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, WithClientIP(r, "not an address"))
+		})
+	}
+	handler = Chain(inject, AccessLog(testLogger(&sink)))(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+	if out := sink.String(); strings.Contains(out, "client_ip=") {
+		t.Errorf("access log recorded a non-literal address:\n%s", out)
+	}
+}
+
+func TestObserveResponsesReportsCompletedStatus(t *testing.T) {
+	var status int
+	handler := ObserveResponses(
+		func(r *http.Request) bool { return r.URL.Path != "/health" },
+		func(_ *http.Request, code int) { status = code },
+	)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/created" {
+			w.WriteHeader(http.StatusCreated)
+		}
+	}))
+
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/created", nil))
+	if status != http.StatusCreated {
+		t.Fatalf("observed status = %d, want 201", status)
+	}
+
+	status = 0
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/ok", nil))
+	if status != http.StatusOK {
+		t.Fatalf("observed status = %d, want 200 for a silent handler", status)
+	}
+
+	status = 0
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/health", nil))
+	if status != 0 {
+		t.Fatalf("a filtered request was observed as %d", status)
+	}
+
+	status = 0
+	Chain(ObserveResponses(nil, func(*http.Request, int) { status = 1 }))(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).
+		ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+	if status != 0 {
+		t.Fatal("a nil match still observed a response")
+	}
+}
+
 func TestRecoverTurnsPanicIntoARedacted500(t *testing.T) {
 	var sink bytes.Buffer
 	handler := Chain(RequestID(), Recover(testLogger(&sink)))(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {

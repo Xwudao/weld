@@ -4,6 +4,14 @@
 # outranks this file.
 http:
   addr: ":8080"
+  # The reverse proxies whose forwarding headers may be believed, each as a CIDR
+  # prefix (10.0.0.0/8) or a single address (192.0.2.10). Empty is right for a
+  # directly exposed server: while the list is empty no X-Forwarded-For or
+  # X-Real-IP header is honored, so a client cannot forge its address. List only
+  # the proxies in front of this server, and make each one strip the inbound
+  # header, because an entry says where a header may come from, not that its
+  # content is trustworthy. Override with HTTP_TRUSTED_PROXIES (comma-separated).
+  trusted_proxies: []
 
 # Cross-Origin Resource Sharing. Off by default, which is right for this
 # project: the built SPA is served from this server and the Vite dev server

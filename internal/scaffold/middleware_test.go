@@ -165,7 +165,12 @@ func TestAddMiddlewareWiredProjectBuildsAndTests(t *testing.T) {
 
 	chainPath := filepath.Join(dir, "internal/httpserver/middleware.go")
 	chain := readFile(t, chainPath)
-	chain = strings.Replace(chain, `"`+testModule+`/internal/httpx"`, `"`+testModule+`/internal/httpx"`+"\n\t\""+testModule+`/internal/middleware"`, 1)
+	// The http capability already imports internal/middleware for the CORS
+	// translation, so only add the import when a project scaffolded before that
+	// needs it.
+	if !strings.Contains(chain, `"`+testModule+`/internal/middleware"`) {
+		chain = strings.Replace(chain, `"`+testModule+`/internal/httpx"`, `"`+testModule+`/internal/httpx"`+"\n\t\""+testModule+`/internal/middleware"`, 1)
+	}
 	chain = strings.Replace(chain, "httpx.Recover(logger),\n", "httpx.Recover(logger),\n\t\tmiddleware.Audit(),\n", 1)
 	if !strings.Contains(chain, "middleware.Audit()") {
 		t.Fatal("could not wire the middleware into the shipped chain")
@@ -175,5 +180,36 @@ func TestAddMiddlewareWiredProjectBuildsAndTests(t *testing.T) {
 	}
 	if !buildAndTestGeneratedProject(t, dir) {
 		t.Skip("cannot resolve the generated project's dependencies (network/module cache unavailable)")
+	}
+}
+
+// TestAddMiddlewareRefusesACapabilityPayloadName proves a project cannot plan a
+// seam over a file a capability ships. Both would declare the same constructor,
+// and the next upgrade would have nowhere safe to write: the payload must win,
+// so the command refuses the name and names the file to edit instead.
+func TestAddMiddlewareRefusesACapabilityPayloadName(t *testing.T) {
+	t.Parallel()
+	dir := create(t, t.TempDir())
+	add(t, dir, "http")
+
+	for _, tc := range []struct{ name, capability, file string }{
+		{name: "cors", capability: "http", file: "internal/middleware/cors.go"},
+		{name: "doc", capability: "http", file: "internal/middleware/doc.go"},
+	} {
+		_, err := AddMiddleware(Request{Dir: dir, Catalog: newCatalog()}, tc.name)
+		if err == nil {
+			t.Fatalf("AddMiddleware %q accepted a name capability %q ships", tc.name, tc.capability)
+		}
+		if !strings.Contains(err.Error(), tc.capability) || !strings.Contains(err.Error(), tc.file) {
+			t.Fatalf("AddMiddleware %q error = %v, want the owning capability and %s", tc.name, err, tc.file)
+		}
+		if _, err := os.Stat(filepath.Join(dir, tc.file)); err != nil {
+			t.Errorf("the shipped payload %s was disturbed: %v", tc.file, err)
+		}
+	}
+
+	add(t, dir, "ratelimit")
+	if _, err := AddMiddleware(Request{Dir: dir, Catalog: newCatalog()}, "ratelimit"); err == nil {
+		t.Fatal("AddMiddleware accepted a name the ratelimit capability ships")
 	}
 }

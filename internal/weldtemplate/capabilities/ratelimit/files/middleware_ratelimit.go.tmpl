@@ -1,0 +1,55 @@
+package middleware
+
+import (
+	"fmt"
+
+	"__module__/internal/config"
+	"__module__/internal/httpx"
+	"__module__/internal/ratelimit"
+)
+
+// RateLimit builds the per-client rate limit from the rate_limit section of
+// config.yml.
+//
+// Installing the ratelimit capability does not put it in the stack: add it to
+// the list middlewareChain returns in internal/httpserver/middleware.go, after
+// Recover, so a refused request still carries the CORS headers, a request id, a
+// client address and an access-log line, but never reaches a handler:
+//
+//	return append(chain, middleware.RateLimit(cfg))
+//
+// It returns nil when the section is disabled, so a disabled limit installs no
+// middleware and the line above is harmless. An enabled section is validated by
+// Config.Validate at startup; if a caller composes a handler from a config that
+// skipped validation, this panics rather than serving without the limit it was
+// asked for. A panic at composition time is the same contract NewHandler already
+// has for an invalid policy set.
+//
+// Every request is keyed by its client address (ratelimit.ClientIP over the
+// address the ClientIP middleware resolved, or the transport peer when the chain
+// does not install it). For a different key — a user ID from a validated token,
+// an API key — or for a limit on some routes only, build a ratelimit.Limiter and
+// ratelimit.Middleware yourself, for example as a named policy in
+// internal/di/http_policies.go.
+func RateLimit(cfg *config.Config) httpx.Middleware {
+	if cfg == nil || !cfg.RateLimit.Enabled {
+		return nil
+	}
+	limiter, err := rateLimiter(cfg)
+	if err != nil {
+		panic(fmt.Sprintf("middleware: invalid rate_limit section: %v", err))
+	}
+	return ratelimit.Middleware(limiter, ratelimit.ClientIP())
+}
+
+// rateLimiter builds the limiter a validated rate_limit section describes.
+func rateLimiter(cfg *config.Config) (*ratelimit.Limiter, error) {
+	if err := cfg.ValidateRateLimit(); err != nil {
+		return nil, err
+	}
+	return ratelimit.New(
+		cfg.RateLimit.RequestsPerSecond,
+		cfg.RateLimit.Burst,
+		ratelimit.WithMaxKeys(cfg.RateLimit.MaxClients),
+	)
+}

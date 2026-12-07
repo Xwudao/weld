@@ -1,0 +1,119 @@
+package httpx
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"testing"
+)
+
+// This file covers the trusted-proxy address resolution: the transport peer is
+// the only default, a forwarding header is believed only from a trusted peer,
+// and the two supported headers are read in a fixed order.
+
+func prefixes(t *testing.T, entries ...string) []netip.Prefix {
+	t.Helper()
+	out := make([]netip.Prefix, 0, len(entries))
+	for _, entry := range entries {
+		prefix, err := netip.ParsePrefix(entry)
+		if err != nil {
+			t.Fatalf("parse prefix %q: %v", entry, err)
+		}
+		out = append(out, prefix)
+	}
+	return out
+}
+
+func TestResolveClientIPIgnoresForwardingHeadersFromAnUntrustedPeer(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.RemoteAddr = "203.0.113.9:4000"
+	request.Header.Set("X-Real-IP", "198.51.100.7")
+	request.Header.Set("X-Forwarded-For", "198.51.100.8, 10.0.0.1")
+	if got := ResolveClientIP(request, prefixes(t, "10.0.0.0/8")); got != "203.0.113.9" {
+		t.Fatalf("untrusted peer resolved to %q, want the peer address", got)
+	}
+	if got := ResolveClientIP(request, nil); got != "203.0.113.9" {
+		t.Fatalf("no trust list resolved to %q, want the peer address", got)
+	}
+}
+
+func TestResolveClientIPPrefersRealIPThenTheLastForwardedHop(t *testing.T) {
+	trusted := prefixes(t, "10.0.0.0/8")
+
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.RemoteAddr = "10.0.0.2:4000"
+	request.Header.Set("X-Real-IP", "198.51.100.7")
+	request.Header.Set("X-Forwarded-For", "192.0.2.1, 198.51.100.8")
+	if got := ResolveClientIP(request, trusted); got != "198.51.100.7" {
+		t.Fatalf("X-Real-IP resolved to %q, want 198.51.100.7", got)
+	}
+
+	request = httptest.NewRequest(http.MethodGet, "/", nil)
+	request.RemoteAddr = "10.0.0.2:4000"
+	request.Header.Set("X-Forwarded-For", "192.0.2.1, 198.51.100.8")
+	if got := ResolveClientIP(request, trusted); got != "198.51.100.8" {
+		t.Fatalf("X-Forwarded-For resolved to %q, want the last hop", got)
+	}
+
+	// Repeated header lines form one ordered list; only the final item counts, and
+	// a client-invented first item must not win.
+	request = httptest.NewRequest(http.MethodGet, "/", nil)
+	request.RemoteAddr = "10.0.0.2:4000"
+	request.Header.Add("X-Forwarded-For", "203.0.113.9")
+	request.Header.Add("X-Forwarded-For", "198.51.100.8")
+	if got := ResolveClientIP(request, trusted); got != "198.51.100.8" {
+		t.Fatalf("repeated X-Forwarded-For resolved to %q, want the last item", got)
+	}
+}
+
+func TestResolveClientIPFallsBackToThePeerOnBadHeaderValues(t *testing.T) {
+	trusted := prefixes(t, "10.0.0.0/8")
+	cases := map[string]func(*http.Request){
+		"blank real ip":       func(r *http.Request) { r.Header.Set("X-Real-IP", " ") },
+		"real ip with a zone": func(r *http.Request) { r.Header.Set("X-Real-IP", "fe80::1%eth0") },
+		"two real ip values": func(r *http.Request) {
+			r.Header.Add("X-Real-IP", "198.51.100.7")
+			r.Header.Add("X-Real-IP", "198.51.100.8")
+		},
+		"hostname in xff":      func(r *http.Request) { r.Header.Set("X-Forwarded-For", "proxy.internal") },
+		"trailing empty xff":   func(r *http.Request) { r.Header.Set("X-Forwarded-For", "198.51.100.8, ") },
+		"port in forwarded ip": func(r *http.Request) { r.Header.Set("X-Forwarded-For", "198.51.100.8:443") },
+	}
+	for name, prepare := range cases {
+		t.Run(name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "/", nil)
+			request.RemoteAddr = "10.0.0.2:4000"
+			prepare(request)
+			if got := ResolveClientIP(request, trusted); got != "10.0.0.2" {
+				t.Fatalf("resolved to %q, want the peer address", got)
+			}
+		})
+	}
+}
+
+func TestClientIPStoresTheAddressAndWithClientIPOverridesIt(t *testing.T) {
+	var stored, overridden string
+	handler := ClientIP(prefixes(t, "10.0.0.0/8")...)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stored = ClientIPFrom(r.Context())
+		overridden = ClientIPFrom(WithClientIP(r, "192.0.2.55").Context())
+	}))
+
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.RemoteAddr = "10.0.0.2:4000"
+	request.Header.Set("X-Real-IP", "198.51.100.7")
+	handler.ServeHTTP(httptest.NewRecorder(), request)
+
+	if stored != "198.51.100.7" {
+		t.Fatalf("ClientIPFrom = %q, want the trusted header value", stored)
+	}
+	if overridden != "192.0.2.55" {
+		t.Fatalf("WithClientIP = %q, want the supplied address", overridden)
+	}
+	if got := ClientIPFrom(context.Background()); got != "" {
+		t.Fatalf("ClientIPFrom without the middleware = %q, want empty", got)
+	}
+	if got := PeerAddr(&http.Request{}); got != "" {
+		t.Fatalf("PeerAddr of an empty request = %q, want empty", got)
+	}
+}

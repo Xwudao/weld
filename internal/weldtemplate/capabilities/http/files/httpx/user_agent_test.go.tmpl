@@ -1,0 +1,36 @@
+package httpx
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+func TestUserAgentStoresTheHeaderWithoutRewritingTheRequest(t *testing.T) {
+	var stored, header string
+	handler := UserAgent()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stored = UserAgentFrom(r.Context())
+		header = r.Header.Get("User-Agent")
+	}))
+
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.Header.Set("User-Agent", "test-agent")
+	handler.ServeHTTP(httptest.NewRecorder(), request)
+	if stored != "test-agent" {
+		t.Fatalf("UserAgentFrom = %q, want test-agent", stored)
+	}
+	if header != "test-agent" {
+		t.Fatalf("UserAgent rewrote the request header to %q", header)
+	}
+
+	request = httptest.NewRequest(http.MethodGet, "/", nil)
+	request.Header.Del("User-Agent")
+	handler.ServeHTTP(httptest.NewRecorder(), request)
+	if stored != "" {
+		t.Fatalf("UserAgentFrom without a header = %q, want empty", stored)
+	}
+	if got := UserAgentFrom(context.Background()); got != "" {
+		t.Fatalf("UserAgentFrom without the middleware = %q, want empty", got)
+	}
+}

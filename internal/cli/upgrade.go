@@ -513,7 +513,7 @@ func runUpgradeResolve(cmd *cobra.Command, args []string) error {
 	if dryRun {
 		verb = "Would resolve"
 	}
-	fmt.Fprintf(stdout, "%s %d pending change(s):\n", verb, len(result.Resolved))
+	fmt.Fprintf(stdout, "%s %d change(s):\n", verb, len(result.Resolved))
 	for _, change := range result.Resolved {
 		label := change.Reason
 		if change.Marker != "" {

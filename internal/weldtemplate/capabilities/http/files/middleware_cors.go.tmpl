@@ -1,0 +1,32 @@
+package middleware
+
+import (
+	"time"
+
+	"__module__/internal/config"
+	"__module__/internal/httpx"
+)
+
+// CORS translates the typed cors section into the toolkit's cross-origin policy.
+//
+// It returns nil when the section is disabled, so a project that needs no CORS
+// installs no middleware and pays nothing for the check. The translation lives
+// here rather than in internal/httpx so the toolkit stays free of the project's
+// configuration types, and a project that configures CORS in code can still use
+// the toolkit directly.
+//
+// CORS decides which origins may read a response; it never decides who may make
+// the request. Authorization stays in the named route policies.
+func CORS(cfg *config.Config) httpx.Middleware {
+	if cfg == nil || !cfg.CORS.Enabled {
+		return nil
+	}
+	return httpx.CORS(httpx.CORSConfig{
+		AllowedOrigins:   cfg.CORS.AllowedOrigins,
+		AllowedMethods:   cfg.CORS.AllowedMethods,
+		AllowedHeaders:   cfg.CORS.AllowedHeaders,
+		ExposedHeaders:   cfg.CORS.ExposedHeaders,
+		AllowCredentials: cfg.CORS.AllowCredentials,
+		MaxAge:           time.Duration(cfg.CORS.MaxAgeSeconds) * time.Second,
+	})
+}

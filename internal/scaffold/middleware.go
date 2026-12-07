@@ -3,6 +3,7 @@ package scaffold
 import (
 	"fmt"
 	"go/token"
+	"path"
 	"path/filepath"
 
 	"github.com/Xwudao/weld/internal/project"
@@ -42,15 +43,18 @@ func AddMiddleware(req Request, name string) (*Result, error) {
 	if err := ValidateMiddlewareName(name); err != nil {
 		return nil, err
 	}
+	if shippedBy, reserved := reservedMiddlewareName(req.Catalog, name); reserved {
+		return nil, fmt.Errorf("middleware %q is shipped by capability %q; it already lives in %s/%s.go, so extend that file or choose another name", name, shippedBy, middlewareDir, name)
+	}
 	manifest, err := project.Load(req.Dir)
 	if err != nil {
 		return nil, err
 	}
 
-	path := filepath.ToSlash(filepath.Join(middlewareDir, name+".go"))
+	target := filepath.ToSlash(filepath.Join(middlewareDir, name+".go"))
 	testPath := filepath.ToSlash(filepath.Join(middlewareDir, name+"_test.go"))
 	result := &Result{Dir: req.Dir}
-	if manifest.Owns(path) {
+	if manifest.Owns(target) {
 		result.Notes = []string{fmt.Sprintf("middleware %s is already installed", name)}
 		return result, nil
 	}
@@ -62,7 +66,7 @@ func AddMiddleware(req Request, name string) (*Result, error) {
 
 	owner := "middleware:" + name
 	vars := template.Vars{Name: manifest.Name, Module: manifest.Module}
-	if err := p.planNewFile(path, owner, "", project.RoleSeam, template.Render(middlewareFile(name), vars)); err != nil {
+	if err := p.planNewFile(target, owner, "", project.RoleSeam, template.Render(middlewareFile(name), vars)); err != nil {
 		return nil, err
 	}
 	if err := p.planNewFile(testPath, owner, "", project.RoleSeam, middlewareTestFile(name)); err != nil {
@@ -75,6 +79,37 @@ func AddMiddleware(req Request, name string) (*Result, error) {
 		"middleware %s is not wired yet: add middleware.%s() to the list middlewareChain returns in internal/httpserver/middleware.go (import %q)",
 		name, template.ExportName(name), manifest.Module+"/"+middlewareDir))
 	return result, nil
+}
+
+// reservedMiddlewareName reports the capability that already ships
+// internal/middleware/<name>.go, if any.
+//
+// The http capability ships the package documentation and the CORS translation,
+// and a capability that adds a configurable middleware ships it here too. Those
+// files are payloads, so `weld add middleware <name>` must not plan a project
+// seam over one: the two would declare the same constructor and the second
+// upgrade would have nowhere safe to write.
+func reservedMiddlewareName(catalog *template.Catalog, name string) (string, bool) {
+	if catalog == nil {
+		return "", false
+	}
+	names, err := catalog.Names()
+	if err != nil {
+		return "", false
+	}
+	for _, capabilityName := range names {
+		capability, err := catalog.Get(capabilityName)
+		if err != nil {
+			continue
+		}
+		for _, file := range capability.Files {
+			if path.Dir(file.Path) != middlewareDir || path.Base(file.Path) != name+".go" {
+				continue
+			}
+			return capability.Name, true
+		}
+	}
+	return "", false
 }
 
 // middlewareFile renders the <name>.go constructor. Like a seeder it is built in

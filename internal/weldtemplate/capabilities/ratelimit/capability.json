@@ -1,26 +1,40 @@
 {
   "name": "ratelimit",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "kind": "add",
-  "summary": "Opt-in per-client HTTP rate limit: an in-memory token bucket per client address with a bounded client set, X-Forwarded-For read only from configured trusted proxies, 429 responses with Retry-After, and typed rate_limit configuration. Installing it limits nothing until you add httpserver.RateLimitMiddleware to the chain in internal/httpserver/middleware.go.",
+  "summary": "Opt-in per-client HTTP rate limit: an in-memory token bucket per client address with a bounded client set, the client taken from the ClientIP middleware (http.trusted_proxies), 429 responses with Retry-After, and typed rate_limit configuration validated at startup.",
   "requires": ["http"],
+  "changes": [
+    {
+      "version": "0.2.0",
+      "summary": "the config-to-middleware constructor moved to internal/middleware.RateLimit, the client address now comes from httpx.ClientIP instead of a second forwarding-header parser, and rate_limit.trusted_proxies is retired in favour of http.trusted_proxies",
+      "actions": [
+        "replace the httpserver.RateLimitMiddleware(cfg) block in internal/httpserver/middleware.go with the single line `return append(chain, middleware.RateLimit(cfg))`: it returns nil while the section is disabled and panics only for a config that skipped Validate, so no error handling is left in the seam",
+        "delete internal/httpserver/ratelimit.go and ratelimit_test.go; the constructor is now internal/middleware/ratelimit.go",
+        "move every entry of rate_limit.trusted_proxies to http.trusted_proxies in config.yml (and RATE_LIMIT_TRUSTED_PROXIES to HTTP_TRUSTED_PROXIES); the rate limit now keys on the address the global ClientIP middleware resolved, so there is one trust list",
+        "key a custom limiter on httpx.ClientIPFrom(r.Context()) (or httpx.ResolveClientIP outside the chain) so a limit and its access log agree on the caller",
+        "call cfg.ValidateRateLimit() through the weld:configvalidate marker in Config.Validate, not from a middleware constructor"
+      ]
+    }
+  ],
   "files": [
     { "path": "internal/ratelimit/ratelimit.go", "source": "files/ratelimit.go.tmpl" },
     { "path": "internal/ratelimit/ratelimit_test.go", "source": "files/ratelimit_test.go.tmpl" },
     { "path": "internal/ratelimit/README.md", "source": "files/README.md" },
     { "path": "internal/config/ratelimit.go", "source": "files/ratelimit_config.go.tmpl" },
     { "path": "internal/config/ratelimit_test.go", "source": "files/ratelimit_config_test.go.tmpl" },
-    { "path": "internal/httpserver/ratelimit.go", "source": "files/httpserver_ratelimit.go.tmpl" },
-    { "path": "internal/httpserver/ratelimit_test.go", "source": "files/httpserver_ratelimit_test.go.tmpl" }
+    { "path": "internal/middleware/ratelimit.go", "source": "files/middleware_ratelimit.go.tmpl" },
+    { "path": "internal/middleware/ratelimit_test.go", "source": "files/middleware_ratelimit_test.go.tmpl" }
   ],
   "patches": [
     { "path": "config.yml", "marker": "config", "source": "files/config.snippet", "bootstrap": "config.example.yml" },
     { "path": "config.example.yml", "marker": "config", "source": "files/config.snippet" },
     { "path": "internal/config/config.go", "marker": "configfields", "source": "files/config_fields.snippet" },
     { "path": "internal/config/config.go", "marker": "configenv", "source": "files/config_env.snippet" },
-    { "path": "internal/config/config.go", "marker": "configdefaults", "source": "files/config_defaults.snippet" }
+    { "path": "internal/config/config.go", "marker": "configdefaults", "source": "files/config_defaults.snippet" },
+    { "path": "internal/config/config.go", "marker": "configvalidate", "source": "files/config_validate.snippet" }
   ],
   "postInstall": [
-    "ratelimit limits nothing yet: add httpserver.RateLimitMiddleware(cfg) to the list middlewareChain returns in internal/httpserver/middleware.go (see internal/ratelimit/README.md), and set rate_limit.trusted_proxies in config.yml when the service runs behind a reverse proxy."
+    "ratelimit limits nothing yet: append middleware.RateLimit(cfg) to the chain in internal/httpserver/middleware.go (see internal/ratelimit/README.md), and set http.trusted_proxies in config.yml when the service runs behind a reverse proxy."
   ]
 }

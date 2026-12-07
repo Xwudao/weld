@@ -25,12 +25,13 @@
 // fails startup with a readable error instead of serving a policy no browser
 // honors. See CORS and ValidateCORS.
 //
-// The typed sections are closed but extensible: three marker regions
-// (weld:configfields, weld:configenv, weld:configdefaults) let a later
-// capability add its own field, environment overrides and defaults through a
-// marker patch without weld rewriting anything outside the region. A capability
-// that needs a new section adds the field, the redacting type and the accessor
-// in the same package (for example internal/config/redis.go).
+// The typed sections are closed but extensible: four marker regions
+// (weld:configfields, weld:configenv, weld:configdefaults, weld:configvalidate)
+// let a later capability add its own field, environment overrides, defaults and
+// section validation through a marker patch without weld rewriting anything
+// outside the region. A capability that needs a new section adds the field, the
+// redacting type and the accessor in the same package (for example
+// internal/config/redis.go).
 package config
 
 import (
@@ -38,6 +39,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -67,6 +69,11 @@ const (
 const (
 	EnvEnvironment = "APP_ENV"
 	EnvHTTPAddr    = "HTTP_ADDR"
+
+	// EnvHTTPTrustedProxies overrides http.trusted_proxies as a comma-separated
+	// list, so a deployment sets its proxy list without editing the image.
+	EnvHTTPTrustedProxies = "HTTP_TRUSTED_PROXIES"
+
 	EnvDBHost      = "DB_HOST"
 	EnvDBPort      = "DB_PORT"
 	EnvDBUser      = "DB_USER"
@@ -204,6 +211,14 @@ type Config struct {
 // HTTP holds the HTTP server settings.
 type HTTP struct {
 	Addr string `yaml:"addr"`
+	// TrustedProxies lists the reverse proxies whose forwarding headers may be
+	// believed, each as a CIDR prefix or a single address. It is empty by
+	// default: while it is empty no X-Forwarded-For or X-Real-IP header is
+	// honored, so an untrusted client cannot forge its own address. List only
+	// the proxies in front of this server, and make each one strip the inbound
+	// header, because a trust entry says where a header may come from, not
+	// whether its content is trustworthy.
+	TrustedProxies []string `yaml:"trusted_proxies"`
 }
 
 // CORS holds the cross-origin resource sharing policy.
@@ -345,6 +360,11 @@ func (l *Loader) applyEnv(cfg *Config) error {
 		}
 		cfg.HTTP.Addr = addr
 	}
+	if value, ok := l.lookupEnv(EnvHTTPTrustedProxies); ok {
+		// An explicitly empty variable clears the list rather than leaving the
+		// file's value in place, which is how a deployment turns trust off.
+		cfg.HTTP.TrustedProxies = splitEnvList(value)
+	}
 	if value, ok := l.lookupEnv(EnvDBHost); ok {
 		cfg.Database.Host = strings.TrimSpace(value)
 	}
@@ -445,14 +465,102 @@ func (l *Loader) applyDefaults(cfg *Config) {
 }
 
 // Validate reports whether the always-loaded settings are usable: the HTTP
-// listen address and, when it is enabled, the cross-origin policy. The database
-// section is validated separately, by ValidateDatabase, because it is only
-// needed where the database is actually used.
+// listen address, the trusted proxy list and, when it is enabled, the
+// cross-origin policy. The database section is validated separately, by
+// ValidateDatabase, because it is only needed where the database is actually
+// used.
+//
+// A capability extends this with its own section through the weld:configvalidate
+// marker, so a bad setting fails startup once, with a readable message, instead
+// of a middleware panicking while the chain is built.
 func (c *Config) Validate() error {
 	if strings.TrimSpace(c.HTTP.Addr) == "" {
 		return errors.New("config: http.addr must not be blank")
 	}
-	return c.ValidateCORS()
+	if err := c.ValidateTrustedProxies(); err != nil {
+		return err
+	}
+	if err := c.ValidateCORS(); err != nil {
+		return err
+	}
+	// weld:configvalidate:begin
+	// A capability that extends the typed configuration validates its own
+	// section here through a marker patch.
+	// weld:configvalidate:end
+	return nil
+}
+
+// TrustedProxyPrefixes parses http.trusted_proxies into network prefixes.
+//
+// An entry is a CIDR prefix (10.0.0.0/8, fd00::/8) or a single address
+// (192.0.2.10), which becomes a /32 or /128. A prefix with host bits set is
+// rejected rather than masked, because 10.0.0.1/8 is almost always a typo for
+// 10.0.0.0/8, and silently widening or narrowing a trust list is worse than
+// failing.
+func (c *Config) TrustedProxyPrefixes() ([]netip.Prefix, error) {
+	prefixes := make([]netip.Prefix, 0, len(c.HTTP.TrustedProxies))
+	for _, entry := range c.HTTP.TrustedProxies {
+		prefix, err := parseTrustedProxy(entry)
+		if err != nil {
+			return nil, err
+		}
+		prefixes = append(prefixes, prefix)
+	}
+	return prefixes, nil
+}
+
+// TrustedPrefixes is TrustedProxyPrefixes for composition code that cannot
+// return an error: an entry that does not parse is dropped, so a programmatic
+// caller that skipped Validate trusts less, never more. Use
+// TrustedProxyPrefixes, or Validate, to decide whether the configuration is
+// valid.
+func (c *Config) TrustedPrefixes() []netip.Prefix {
+	prefixes := make([]netip.Prefix, 0, len(c.HTTP.TrustedProxies))
+	for _, entry := range c.HTTP.TrustedProxies {
+		if prefix, err := parseTrustedProxy(entry); err == nil {
+			prefixes = append(prefixes, prefix)
+		}
+	}
+	return prefixes
+}
+
+// ValidateTrustedProxies reports whether every http.trusted_proxies entry is a
+// usable prefix.
+func (c *Config) ValidateTrustedProxies() error {
+	_, err := c.TrustedProxyPrefixes()
+	return err
+}
+
+// parseTrustedProxy turns one http.trusted_proxies entry into a prefix.
+//
+// An IPv4-mapped IPv6 prefix (::ffff:192.0.2.0/120) is unmapped to the IPv4
+// prefix it covers, because the resolver compares against an unmapped address
+// and would otherwise never match it. A mapped prefix shorter than /96 does not
+// describe a single IPv4 prefix, so it is refused rather than guessed at.
+func parseTrustedProxy(entry string) (netip.Prefix, error) {
+	entry = strings.TrimSpace(entry)
+	if entry == "" {
+		return netip.Prefix{}, errors.New("config: http.trusted_proxies contains a blank entry")
+	}
+	prefix, err := netip.ParsePrefix(entry)
+	if err != nil {
+		addr, addrErr := netip.ParseAddr(entry)
+		if addrErr != nil || addr.Zone() != "" {
+			return netip.Prefix{}, fmt.Errorf("config: http.trusted_proxies entry %q is not a CIDR prefix or an address", entry)
+		}
+		addr = addr.Unmap()
+		return netip.PrefixFrom(addr, addr.BitLen()), nil
+	}
+	if prefix.Addr().Is4In6() {
+		if prefix.Bits() < 96 {
+			return netip.Prefix{}, fmt.Errorf("config: http.trusted_proxies entry %q is an ambiguous IPv4-mapped prefix; write the IPv4 prefix instead", entry)
+		}
+		prefix = netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-96)
+	}
+	if prefix != prefix.Masked() {
+		return netip.Prefix{}, fmt.Errorf("config: http.trusted_proxies entry %q has host bits set; use %q", entry, prefix.Masked())
+	}
+	return prefix, nil
 }
 
 // ValidateCORS reports whether the cross-origin policy is usable.

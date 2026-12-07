@@ -104,7 +104,7 @@ func TestUpgradeJSONPendingAndResolve(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err = run(t, "upgrade", "resolve", "--dir", dir, "--all", "--dry-run")
-	if err != nil || !strings.Contains(out, "Would resolve 1 pending change") {
+	if err != nil || !strings.Contains(out, "Would resolve 1 change") {
 		t.Fatalf("resolve --dry-run: %v (%s)", err, out)
 	}
 	after, err := os.ReadFile(filepath.Join(dir, project.ManifestName))

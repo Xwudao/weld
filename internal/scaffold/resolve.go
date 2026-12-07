@@ -1,15 +1,16 @@
 package scaffold
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
 	"path"
 	"path/filepath"
-	"strings"
 
 	"github.com/Xwudao/weld/internal/project"
 	"github.com/Xwudao/weld/internal/semver"
+	"github.com/Xwudao/weld/internal/template"
 )
 
 // ResolveResult is a planned `weld upgrade resolve`.
@@ -31,22 +32,28 @@ type ResolveResult struct {
 // keeps becomes its own and leaves the manifest; a deleted file stays recorded,
 // so it is still never resurrected.
 //
+// A path that already holds the version this weld ships has nothing to fold: a
+// project that applied a payload change by hand — sometimes it has to, because a
+// planned write depends on it — can still accept the baseline, so the next
+// upgrade diffs from the right place instead of reporting the same file as
+// modified forever.
+//
 // A file that still carries merge conflict markers is refused. A pending change
 // whose capability is behind this weld is refused too: `weld upgrade` has to move
 // the capability first, or the accepted version would not be what this weld
-// ships. paths selects pending changes by project path; all selects every one.
+// ships. paths selects changes by project path; all selects every pending one.
 func Resolve(req Request, paths []string, all bool) (*ResolveResult, error) {
 	manifest, err := project.Load(req.Dir)
 	if err != nil {
 		return nil, err
 	}
-	selected, err := selectPending(manifest, paths, all)
+	selected, settled, err := selectPending(manifest, paths, all)
 	if err != nil {
 		return nil, err
 	}
 	result := &Result{Dir: req.Dir}
 	resolved := &ResolveResult{Result: result}
-	if len(selected) == 0 {
+	if len(selected) == 0 && len(settled) == 0 {
 		result.Notes = append(result.Notes, "No pending upgrade changes to resolve.")
 		return resolved, nil
 	}
@@ -91,10 +98,64 @@ func Resolve(req Request, paths []string, all bool) (*ResolveResult, error) {
 		manifest.RemovePending(change.Path, change.Marker)
 		resolved.Resolved = append(resolved.Resolved, change)
 	}
+	for _, target := range settled {
+		change, err := p.acceptSettled(target, shared, shippers)
+		if err != nil {
+			return nil, err
+		}
+		manifest.RemovePending(change.Path, change.Marker)
+		resolved.Resolved = append(resolved.Resolved, change)
+	}
 	if err := p.writeManifest(); err != nil {
 		return nil, err
 	}
 	return resolved, nil
+}
+
+// acceptSettled records the shipped version as the baseline of a file that
+// already holds it.
+//
+// It is the counterpart of a folded advisory: the project reached the shipped
+// content itself, so only the record has to move. A file that does not match the
+// shipped version is refused, because accepting it would hide a change the
+// project has not read.
+func (p *planner) acceptSettled(target string, shared map[string]bool, shippers map[string]string) (project.PendingChange, error) {
+	entry, ok := p.manifest.FileEntry(target)
+	if !ok {
+		return project.PendingChange{}, fmt.Errorf("%s is not a managed file", target)
+	}
+	name := entry.Capability
+	if name == "" {
+		name = shippers[target]
+	}
+	capability, err := p.req.Catalog.Get(name)
+	if err != nil {
+		return project.PendingChange{}, fmt.Errorf("%s: capability %q is not shipped by this weld", target, name)
+	}
+	file, ok := capability.FileFor(target)
+	if !ok {
+		return project.PendingChange{}, fmt.Errorf("%s is not shipped by capability %q", target, name)
+	}
+	if newer, err := semver.IsNewer(capability.Version, p.manifest.CapabilityVersion(name)); err != nil {
+		return project.PendingChange{}, fmt.Errorf("capability %q: %w", name, err)
+	} else if newer {
+		return project.PendingChange{}, fmt.Errorf("%s: capability %q is behind this weld; run weld upgrade before resolving its changes", target, name)
+	}
+	vars := template.Vars{Name: p.manifest.Name, Module: p.manifest.Module, Version: capability.Version}
+	assessed, err := p.assess(capability, file, target, vars, shared)
+	if err != nil {
+		return project.PendingChange{}, err
+	}
+	if assessed.advisory != nil && !assessed.advisory.Settled {
+		return project.PendingChange{}, fmt.Errorf("%s: %s", target, assessed.advisory.Detail)
+	}
+	if !assessed.exists || !bytes.Equal(assessed.onDisk, assessed.target) {
+		return project.PendingChange{}, &project.ConflictError{Path: target, Reason: "the file does not hold the version this weld ships; fold the change, then run weld upgrade resolve"}
+	}
+	if err := p.acceptTarget(target, assessed.target, assessed.role); err != nil {
+		return project.PendingChange{}, err
+	}
+	return project.PendingChange{Path: target, Capability: capability.Name, Reason: ReasonSettled}, nil
 }
 
 // acceptTarget records target as the baseline of a project file and keeps a copy
@@ -126,16 +187,22 @@ func (p *planner) acceptTarget(file string, target []byte, role project.Role) er
 	return nil
 }
 
-// selectPending returns the pending changes a resolve names. A path with no
-// pending change is an error, so a typo is not silently "resolved".
-func selectPending(manifest *project.Manifest, paths []string, all bool) ([]project.PendingChange, error) {
+// selectPending splits the paths a resolve names into pending changes and paths
+// with nothing pending.
+//
+// A path with nothing pending is not an error by itself: it may already hold the
+// version this weld ships, which the caller accepts as a baseline refresh. The
+// caller validates the leftover paths, so a typo still fails, with the reason
+// that actually applies.
+func selectPending(manifest *project.Manifest, paths []string, all bool) ([]project.PendingChange, []string, error) {
 	if all {
-		return append([]project.PendingChange(nil), manifest.Pending...), nil
+		return append([]project.PendingChange(nil), manifest.Pending...), nil, nil
 	}
 	if len(paths) == 0 {
-		return nil, errors.New("name the files to resolve, or pass --all")
+		return nil, nil, errors.New("name the files to resolve, or pass --all")
 	}
 	var selected []project.PendingChange
+	var settled []string
 	seen := map[project.PendingChange]bool{}
 	for _, requested := range paths {
 		clean := path.Clean(filepath.ToSlash(requested))
@@ -151,16 +218,8 @@ func selectPending(manifest *project.Manifest, paths []string, all bool) ([]proj
 			}
 		}
 		if !found {
-			var pending []string
-			for _, change := range manifest.Pending {
-				pending = append(pending, change.Path)
-			}
-			hint := "there are none"
-			if len(pending) > 0 {
-				hint = "pending: " + strings.Join(pending, ", ")
-			}
-			return nil, fmt.Errorf("%s has no pending upgrade change (%s)", requested, hint)
+			settled = append(settled, clean)
 		}
 	}
-	return selected, nil
+	return selected, settled, nil
 }

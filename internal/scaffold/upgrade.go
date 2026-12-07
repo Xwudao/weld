@@ -34,6 +34,12 @@ const (
 	// ReasonPatch: a marker region lacks lines of the snippet the newer payload
 	// patches into it. Snippets are never re-applied, so the project adds them.
 	ReasonPatch = "patch"
+	// ReasonSettled: a recorded file already holds the version this weld ships,
+	// but its baseline never moved — the project applied the payload change by
+	// hand, or had to, because another planned change depended on it. There is
+	// nothing to fold; resolving it refreshes the baseline so the next upgrade
+	// diffs from the right place.
+	ReasonSettled = "settled"
 )
 
 // Advisory is a change a newer capability payload implies for a file `weld

@@ -4,9 +4,10 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"testing"
 	"time"
+
+	"__module__/internal/httpx"
 )
 
 // clock is a manual time source, so the tests move time instead of sleeping.
@@ -128,44 +129,28 @@ func TestMiddlewareExemptsAnEmptyKey(t *testing.T) {
 	}
 }
 
-func TestClientIP(t *testing.T) {
-	trusted, err := ParsePrefixes([]string{"10.0.0.0/8", "192.0.2.10"})
-	if err != nil {
-		t.Fatalf("ParsePrefixes: %v", err)
-	}
+func TestClientIPKeysByTheResolvedAddress(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		remote    string
-		forwarded []string
-		trusted   []netip.Prefix
-		want      string
+		name    string
+		remote  string
+		resolve string
+		want    string
 	}{
 		{name: "peer", remote: "203.0.113.7:4000", want: "203.0.113.7"},
-		{name: "header ignored without trusted proxies", remote: "203.0.113.7:4000", forwarded: []string{"198.51.100.1"}, want: "203.0.113.7"},
-		{name: "header ignored from an untrusted peer", remote: "203.0.113.7:4000", forwarded: []string{"198.51.100.1"}, trusted: trusted, want: "203.0.113.7"},
-		{name: "trusted proxy", remote: "10.1.2.3:4000", forwarded: []string{"198.51.100.1"}, trusted: trusted, want: "198.51.100.1"},
-		{name: "forged left-most hop", remote: "10.1.2.3:4000", forwarded: []string{"1.1.1.1, 198.51.100.1"}, trusted: trusted, want: "198.51.100.1"},
-		{name: "proxy chain", remote: "10.1.2.3:4000", forwarded: []string{"198.51.100.1", "192.0.2.10"}, trusted: trusted, want: "198.51.100.1"},
+		{name: "resolved by the ClientIP middleware", remote: "10.1.2.3:4000", resolve: "198.51.100.1", want: "198.51.100.1"},
 		{name: "ipv6 grouped by /64", remote: "[2001:db8:1:2:aaaa::1]:4000", want: "2001:db8:1:2::/64"},
 		{name: "ipv4-mapped ipv6", remote: "[::ffff:203.0.113.7]:4000", want: "203.0.113.7"},
+		{name: "unparseable peer shares one bucket", remote: "unix", want: "unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := httptest.NewRequest(http.MethodGet, "/", nil)
 			r.RemoteAddr = tc.remote
-			for _, value := range tc.forwarded {
-				r.Header.Add("X-Forwarded-For", value)
+			if tc.resolve != "" {
+				r = httpx.WithClientIP(r, tc.resolve)
 			}
-			if got := ClientIP(tc.trusted)(r); got != tc.want {
+			if got := ClientIP()(r); got != tc.want {
 				t.Fatalf("ClientIP = %q, want %q", got, tc.want)
 			}
 		})
-	}
-}
-
-func TestParsePrefixesRejectsGarbage(t *testing.T) {
-	for _, entry := range []string{"not-an-ip", "10.0.0.0/33"} {
-		if _, err := ParsePrefixes([]string{entry}); err == nil {
-			t.Errorf("ParsePrefixes(%q) = nil error, want one", entry)
-		}
 	}
 }

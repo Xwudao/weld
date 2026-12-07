@@ -1,9 +1,19 @@
 {
   "name": "config",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "kind": "add",
-  "summary": "Typed YAML configuration: config.yml loaded from the working directory with environment and flag overrides, and a redacting Secret type.",
+  "summary": "Typed YAML configuration: config.yml loaded from the working directory with environment and flag overrides, a redacting Secret type, validated trusted-proxy prefixes and a marker region for capability section validation.",
   "requires": ["base"],
+  "changes": [
+    {
+      "version": "0.4.0",
+      "summary": "http.trusted_proxies (HTTP_TRUSTED_PROXIES) is the single trust list for forwarding headers, and Config.Validate now has a weld:configvalidate marker so a capability can validate its own section at startup",
+      "actions": [
+        "if this project added trusted proxying by hand, move the list to http.trusted_proxies in config.yml and delete the local helper: cfg.TrustedProxyPrefixes() (strict) and cfg.TrustedPrefixes() (total, invalid entries dropped) replace it",
+        "if a project capability validates its own config section, add its call inside the weld:configvalidate region of Config.Validate instead of validating from a middleware constructor"
+      ]
+    }
+  ],
   "files": [
     { "path": "internal/config/config.go", "source": "files/config.go.tmpl", "role": "patched" },
     { "path": "internal/config/config_test.go", "source": "files/config_test.go.tmpl" },

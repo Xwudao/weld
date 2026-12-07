@@ -984,3 +984,89 @@ func TestApplyDoesNotRefreshUnchangedModuleFiles(t *testing.T) {
 		t.Fatalf("the %s baseline was refreshed although the run did not rewrite it: %s -> %s", goModPath, before, after)
 	}
 }
+
+// TestUpgradeHTTPAddsTheMiddlewareSplit proves a project scaffolded before the
+// split gains the new toolkit middleware and the internal/middleware package on
+// upgrade, and that the chain seam it owns is reported rather than rewritten:
+// the project decides where its own middleware runs.
+func TestUpgradeHTTPAddsTheMiddlewareSplit(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	dir := create(t, root)
+	add(t, dir, "http")
+
+	// Stand in for a project scaffolded before the split: the new payload files
+	// do not exist, the chain still calls the toolkit's policy directly, and the
+	// project never had the middleware package.
+	added := []string{
+		"internal/middleware/doc.go",
+		"internal/middleware/cors.go",
+		"internal/middleware/cors_test.go",
+		"internal/httpx/client_ip.go",
+		"internal/httpx/client_ip_test.go",
+	}
+	for _, path := range added {
+		if err := os.Remove(filepath.Join(dir, path)); err != nil {
+			t.Fatalf("remove %s: %v", path, err)
+		}
+		forget(t, dir, path)
+	}
+	const seam = "internal/httpserver/middleware.go"
+	olderSeam := `package httpserver
+
+import (
+	"net/http"
+
+	"example.com/demo/internal/config"
+	"example.com/demo/internal/httpx"
+	"example.com/demo/internal/logging"
+)
+
+func middlewareChain(cfg *config.Config, logger logging.Logger) []httpx.Middleware {
+	if cors := httpx.CORS(httpx.CORSConfig{}); cors != nil {
+		return []httpx.Middleware{cors}
+	}
+	return []httpx.Middleware{httpx.RequestID(), httpx.AccessLog(logger), httpx.Recover(logger)}
+}
+
+var _ = http.MethodGet
+`
+	weldWrote(t, dir, "http", seam, olderSeam)
+	downgrade(t, dir, "http", "0.9.0")
+
+	result := upgrade(t, dir, []string{"http"}, false)
+	for _, path := range added {
+		plannedOperation(t, result.Result, path)
+	}
+	var seamAdvisory bool
+	for _, advisory := range result.Advisories {
+		if advisory.Path == seam {
+			seamAdvisory = true
+			if advisory.Role != project.RoleSeam {
+				t.Errorf("%s advisory role = %q, want seam", seam, advisory.Role)
+			}
+			if advisory.Diff == "" && advisory.Merged == "" {
+				t.Error("the seam advisory carries neither a diff nor a merge")
+			}
+		}
+	}
+	if !seamAdvisory {
+		t.Fatalf("upgrade did not report the %s seam: %+v", seam, result.Advisories)
+	}
+	if err := result.Apply(); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if got := readFile(t, filepath.Join(dir, "internal/httpx/client_ip.go")); !strings.Contains(got, "func ClientIP(") {
+		t.Fatalf("the toolkit address middleware was not written:\n%s", got)
+	}
+	if got := readFile(t, filepath.Join(dir, "internal/middleware/cors.go")); !strings.Contains(got, "func CORS(cfg *config.Config)") {
+		t.Fatalf("the configuration-to-middleware constructor was not written:\n%s", got)
+	}
+	if got := readFile(t, filepath.Join(dir, seam)); got != olderSeam {
+		t.Fatalf("upgrade rewrote the project-owned chain:\n%s", got)
+	}
+
+	if got, want := mustLoad(t, dir).CapabilityVersion("http"), capabilityVersion(t, "http"); got != want {
+		t.Fatalf("http version = %q, want %q", got, want)
+	}
+}

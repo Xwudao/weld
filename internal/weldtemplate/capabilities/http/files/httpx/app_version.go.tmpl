@@ -1,0 +1,66 @@
+package httpx
+
+import (
+	"context"
+	"net/http"
+	"strings"
+)
+
+// HeaderAppVersion and HeaderAppBuild are the optional client-release headers.
+// They are telemetry, never an authorization input: a released client that sends
+// neither keeps working, and a caller that sends a lie only corrupts a report.
+const (
+	// HeaderAppVersion is the client's released version, for example 0.6.0.
+	HeaderAppVersion = "X-App-Version"
+	// HeaderAppBuild is the client's build number, for example 606.
+	HeaderAppBuild = "X-Build-No"
+)
+
+type appVersionKey struct{}
+type appBuildKey struct{}
+
+// appHeaderMaxLength bounds what is stored, so an abusive header cannot grow log
+// lines or a stored value without limit.
+const appHeaderMaxLength = 32
+
+// AppVersion reads the optional X-App-Version and X-Build-No headers once and
+// stores them on the context, so a module can report which release called it
+// without threading the request down. Both values are trimmed, stripped of
+// control characters and truncated to appHeaderMaxLength.
+func AppVersion() Middleware {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx := context.WithValue(r.Context(), appVersionKey{}, cleanAppHeader(r.Header.Get(HeaderAppVersion)))
+			ctx = context.WithValue(ctx, appBuildKey{}, cleanAppHeader(r.Header.Get(HeaderAppBuild)))
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+}
+
+// AppVersionFrom returns the X-App-Version AppVersion stored, or "" when the
+// client sent none or the middleware is not installed.
+func AppVersionFrom(ctx context.Context) string {
+	value, _ := ctx.Value(appVersionKey{}).(string)
+	return value
+}
+
+// AppBuildFrom returns the X-Build-No AppVersion stored, or "".
+func AppBuildFrom(ctx context.Context) string {
+	value, _ := ctx.Value(appBuildKey{}).(string)
+	return value
+}
+
+// cleanAppHeader trims a header value, drops control characters and truncates
+// it to appHeaderMaxLength runes.
+func cleanAppHeader(value string) string {
+	value = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, value))
+	if runes := []rune(value); len(runes) > appHeaderMaxLength {
+		return string(runes[:appHeaderMaxLength])
+	}
+	return value
+}

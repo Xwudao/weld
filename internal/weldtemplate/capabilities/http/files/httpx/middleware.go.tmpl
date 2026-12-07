@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"runtime/debug"
 	"time"
 
@@ -24,9 +25,17 @@ type Middleware func(http.Handler) http.Handler
 // middlewares[0] is the outermost wrapper: it sees a request first and the
 // response last, and the last entry sits closest to the handler. Chain() with no
 // middlewares is a pass-through, so an empty configuration changes nothing.
+//
+// A nil entry is skipped. A constructible middleware returns nil when its
+// configuration section is disabled (CORS, the rate limit), so the chain can list
+// it unconditionally and the disabled feature costs nothing at all — no wrapper,
+// no check per request.
 func Chain(middlewares ...Middleware) Middleware {
 	return func(next http.Handler) http.Handler {
 		for i := len(middlewares) - 1; i >= 0; i-- {
+			if middlewares[i] == nil {
+				continue
+			}
 			next = middlewares[i](next)
 		}
 		return next
@@ -69,10 +78,12 @@ func RequestIDFrom(ctx context.Context) string {
 }
 
 // AccessLog records one structured line per request through the injected
-// logger: method, path, transport status, response bytes, duration and the
-// request id. It never logs a request or response body, and it logs the path
-// without its query string so a credential in a query parameter cannot reach
-// the log. A nil logger makes it a pass-through.
+// logger: method, path, transport status, response bytes, duration, the request
+// id and the resolved client address. It never logs a request or response body,
+// and it logs the path without its query string so a credential in a query
+// parameter cannot reach the log. The client address is only logged when it is a
+// literal returned by ClientIP, so a value a handler attached by hand cannot
+// inject text into the log. A nil logger makes it a pass-through.
 func AccessLog(logger logging.Logger) Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -83,16 +94,39 @@ func AccessLog(logger logging.Logger) Middleware {
 			start := time.Now()
 			recorder := &responseRecorder{ResponseWriter: w}
 			defer func() {
-				logger.Info("http request",
+				fields := []any{
 					"method", r.Method,
 					"path", r.URL.Path,
 					"status", recorder.statusCode(),
 					"bytes", recorder.bytes,
 					"duration", time.Since(start),
 					"request_id", RequestIDFrom(r.Context()),
-				)
+				}
+				if addr, err := netip.ParseAddr(ClientIPFrom(r.Context())); err == nil {
+					fields = append(fields, "client_ip", addr.String())
+				}
+				logger.Info("http request", fields...)
 			}()
 			next.ServeHTTP(recorder, r)
+		})
+	}
+}
+
+// ObserveResponses reports the status of every completed response that match
+// accepts, after the inner handler returns. It is how a metrics or audit
+// middleware is built without reaching into access logging: observe runs once
+// per matched request, with the status net/http would send (200 when the handler
+// wrote neither a status nor a body). A nil match or observe is a pass-through.
+func ObserveResponses(match func(*http.Request) bool, observe func(*http.Request, int)) Middleware {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if match == nil || observe == nil || !match(r) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			recorder := &responseRecorder{ResponseWriter: w}
+			next.ServeHTTP(recorder, r)
+			observe(r, recorder.statusCode())
 		})
 	}
 }

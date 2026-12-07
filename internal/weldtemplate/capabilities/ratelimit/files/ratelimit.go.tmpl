@@ -17,11 +17,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net"
 	"net/http"
 	"net/netip"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -186,99 +184,27 @@ func Middleware(l *Limiter, key KeyFunc) httpx.Middleware {
 
 // ClientIP returns a KeyFunc that keys a request by its client address.
 //
-// It uses the connection's peer address. Only when that peer is one of trusted
-// (a reverse proxy or load balancer you run) does it read X-Forwarded-For, and
-// then it takes the right-most address that is not itself trusted: everything to
-// the left of it was written by the client and could be forged. With no trusted
-// proxies the header is ignored entirely. An IPv6 address is grouped by its /64,
-// the block one subscriber is usually given, so rotating addresses inside it does
-// not mint new keys.
-func ClientIP(trusted []netip.Prefix) KeyFunc {
+// It reads the address the ClientIP middleware stored on the request context
+// (httpx.ClientIP), which is the transport peer unless http.trusted_proxies
+// lists the proxy in front of this server. The limit and the access log then
+// agree on who the caller is, without this package resolving forwarding headers
+// a second time. Without that middleware the request is keyed by the transport
+// peer, which trusts no header. An IPv6 address is grouped by its /64, the block
+// one subscriber is usually given, so rotating inside it does not mint new keys.
+func ClientIP() KeyFunc {
 	return func(r *http.Request) string {
-		peer, ok := parseAddr(r.RemoteAddr)
-		if !ok {
-			return r.RemoteAddr
+		address := httpx.ClientIPFrom(r.Context())
+		if address == "" {
+			address = httpx.PeerAddr(r)
 		}
-		client := peer
-		if isTrusted(peer, trusted) {
-			hops := forwardedHops(r.Header.Values("X-Forwarded-For"))
-			for i := len(hops) - 1; i >= 0; i-- {
-				hop, ok := parseAddr(hops[i])
-				if !ok {
-					break
-				}
-				client = hop
-				if !isTrusted(hop, trusted) {
-					break
-				}
-			}
-		}
-		return keyFor(client)
-	}
-}
-
-// ParsePrefixes parses trusted proxy entries: CIDR prefixes ("10.0.0.0/8") or
-// single addresses ("192.0.2.10"), which are treated as a /32 or /128.
-func ParsePrefixes(entries []string) ([]netip.Prefix, error) {
-	prefixes := make([]netip.Prefix, 0, len(entries))
-	for _, entry := range entries {
-		entry = strings.TrimSpace(entry)
-		if entry == "" {
-			continue
-		}
-		if strings.Contains(entry, "/") {
-			prefix, err := netip.ParsePrefix(entry)
-			if err != nil {
-				return nil, fmt.Errorf("ratelimit: trusted proxy %q is not a CIDR prefix", entry)
-			}
-			prefixes = append(prefixes, prefix.Masked())
-			continue
-		}
-		addr, err := netip.ParseAddr(entry)
+		addr, err := netip.ParseAddr(address)
 		if err != nil {
-			return nil, fmt.Errorf("ratelimit: trusted proxy %q is not an IP address", entry)
+			// An empty key would exempt the request, so an address that cannot be
+			// parsed shares one bucket instead of bypassing the limit.
+			return "unknown"
 		}
-		addr = addr.Unmap()
-		prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+		return keyFor(addr)
 	}
-	return prefixes, nil
-}
-
-// forwardedHops splits X-Forwarded-For values into their comma-separated hops,
-// in order, left (client) to right (nearest proxy).
-func forwardedHops(values []string) []string {
-	var hops []string
-	for _, value := range values {
-		for _, hop := range strings.Split(value, ",") {
-			if hop = strings.TrimSpace(hop); hop != "" {
-				hops = append(hops, hop)
-			}
-		}
-	}
-	return hops
-}
-
-// parseAddr reads an address with or without a port.
-func parseAddr(raw string) (netip.Addr, bool) {
-	raw = strings.TrimSpace(raw)
-	if host, _, err := net.SplitHostPort(raw); err == nil {
-		raw = host
-	}
-	addr, err := netip.ParseAddr(raw)
-	if err != nil {
-		return netip.Addr{}, false
-	}
-	return addr.Unmap().WithZone(""), true
-}
-
-// isTrusted reports whether addr is inside one of trusted.
-func isTrusted(addr netip.Addr, trusted []netip.Prefix) bool {
-	for _, prefix := range trusted {
-		if prefix.Contains(addr) {
-			return true
-		}
-	}
-	return false
 }
 
 // keyFor is the bucket key for a client address: the address itself for IPv4,

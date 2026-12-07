@@ -1,0 +1,23 @@
+// Package middleware holds the HTTP middleware this project installs on the
+// global chain, and nothing else.
+//
+// Three places exist, and putting a middleware in the wrong one is what makes an
+// HTTP layer hard to follow:
+//
+//   - internal/httpx is the transport toolkit weld owns. RequestID, ClientIP,
+//     UserAgent, AppVersion, AccessLog, Recover and ObserveResponses live there
+//     because they are generic: they read no project configuration and no
+//     project type. Do not add project code there; a payload change would have
+//     to be merged into it.
+//   - this package holds every middleware and every configuration-to-middleware
+//     constructor the project or a capability adds. `weld add middleware <name>`
+//     writes <name>.go here as a project-owned seam, and a capability that ships
+//     a configurable middleware (for example RateLimit(cfg)) ships it here too.
+//   - internal/httpserver/middleware.go declares the order the chain is applied
+//     in, outermost first, and nothing else. A middleware this project needs on
+//     every request is added to the list that file returns.
+//
+// A check that only some routes need is not a middleware: it is a named policy,
+// declared in internal/httpserver/policy.go and built in
+// internal/di/http_policies.go, so it can never be bypassed by the global chain.
+package middleware

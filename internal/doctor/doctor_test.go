@@ -288,3 +288,62 @@ func TestCheckModulesFailsOnUnrecordedPackage(t *testing.T) {
 		t.Fatalf("unrecorded package = %+v", check)
 	}
 }
+
+// TestCheckUnmanagedPackageFilesWarnsOnlyInWeldOwnedPackages proves the check
+// finds the drift a manifest cannot see and leaves extension points alone: a
+// hand-written file in internal/config (a patched package) or in a seam
+// directory is expected, one in the toolkit is not.
+func TestCheckUnmanagedPackageFilesWarnsOnlyInWeldOwnedPackages(t *testing.T) {
+	dir := newProject(t)
+	httpResult, err := scaffold.Add(scaffold.Request{Dir: dir, Catalog: template.Load(), WithDependencies: true}, "http")
+	if err != nil {
+		t.Fatalf("Add http: %v", err)
+	}
+	if err := httpResult.Apply(); err != nil {
+		t.Fatalf("Apply http: %v", err)
+	}
+	manifest, err := project.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result, add := collector()
+	checkUnmanagedPackageFiles(dir, manifest, template.Load(), add)
+	if check := findCheck(t, result, "package ownership"); check.Level != LevelOK {
+		t.Fatalf("fresh project package ownership = %+v", check)
+	}
+
+	// A hand-written file beside the toolkit payloads is the drift to report.
+	writeFile(t, filepath.Join(dir, "internal", "httpx", "local_helper.go"), "package httpx\n")
+	// A project file in the patched config package and in the seam-based server
+	// package is a documented extension point.
+	writeFile(t, filepath.Join(dir, "internal", "config", "local.go"), "package config\n")
+	writeFile(t, filepath.Join(dir, "internal", "httpserver", "health.go"), "package httpserver\n")
+
+	result, add = collector()
+	checkUnmanagedPackageFiles(dir, manifest, template.Load(), add)
+	check := findCheck(t, result, "package ownership")
+	if check.Level != LevelWarn {
+		t.Fatalf("unmanaged toolkit file = %+v", check)
+	}
+	for _, want := range []string{"internal/httpx/local_helper.go", "internal/middleware"} {
+		if !strings.Contains(check.Message, want) {
+			t.Errorf("warning is missing %q: %s", want, check.Message)
+		}
+	}
+	for _, unwanted := range []string{"internal/config/local.go", "internal/httpserver/health.go"} {
+		if strings.Contains(check.Message, unwanted) {
+			t.Errorf("warning names the extension point %s: %s", unwanted, check.Message)
+		}
+	}
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

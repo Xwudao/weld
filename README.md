@@ -352,9 +352,14 @@ Capabilities:
   (`Router.Get`, `Router.Post`, ...) for a response the typed envelope does not
   model,
   query/path and JSON
-  binding, and the composable middleware chain; the global stack is declared in
-  the stable, project-owned `internal/httpserver/middleware.go` and the route
-  policies in `internal/di/http_policies.go`, with service injection; route names
+  binding, and the composable middleware chain. Middleware has one home per
+  concern: the toolkit (`internal/httpx`) ships the generic `RequestID`,
+  `ClientIP`, `UserAgent`, `AppVersion`, `AccessLog`, `Recover` and
+  `ObserveResponses`; `internal/middleware` holds every project or capability
+  middleware and its config-to-middleware constructor (`middleware.CORS(cfg)`);
+  and the stable, project-owned `internal/httpserver/middleware.go` only orders
+  the chain. Route policies live in `internal/di/http_policies.go`, with service
+  injection; route names
   live in `internal/httpserver/policy.go`, while mount prefixes live in
   `internal/httpserver/mounts.go` and error mapping in `internal/httpserver/errors.go`. The router records every route it
   registers (`Routes`, `LogRoutes`, `PrintRoutes`), and the composition logs the
@@ -426,10 +431,10 @@ Capabilities:
   pruned Loom binding in `internal/di/user_provider.go` until a handler or policy
   consumes it.
 - `ratelimit` (add) — an opt-in per-client HTTP rate limit: an in-memory token
-  bucket per client address with a bounded client set, `X-Forwarded-For` read
-  only from configured trusted proxies, and `429` responses with `Retry-After`.
-  Requires `http`; installing it limits nothing until you add
-  `httpserver.RateLimitMiddleware` to the chain in
+  bucket per client address with a bounded client set, keyed on the address the
+  `ClientIP` middleware resolved (so `http.trusted_proxies` is the only trust
+  list), and `429` responses with `Retry-After`. Requires `http`; installing it
+  limits nothing until you append `middleware.RateLimit(cfg)` to the chain in
   `internal/httpserver/middleware.go` (see [Rate limiting](#rate-limiting)).
 - `cron` (add) — an opt-in in-process scheduler that starts and stops with the
   `serve` command and never with a short command. Requires `http` (and therefore
@@ -603,7 +608,9 @@ weld doctor --json   # machine-readable report for CI
 ```
 
 It checks the manifest, `weld.yml`, `config.yml` (presence and YAML validity),
-managed-file drift, `go.mod` and its module path, the Go toolchain, the node/pnpm
+managed-file drift, hand-written Go files in a package a capability declares it
+owns outright (`http` declares `internal/httpx`, whose payloads an upgrade may
+rewrite), `go.mod` and its module path, the Go toolchain, the node/pnpm
 toolchain when `web` is installed, docker when a Dockerfile or `build.docker` is
 configured, ssh/scp for a deploy section, installed capabilities against this
 weld's catalog, packages under `internal/modules` that `weld.json` does not
@@ -778,6 +785,14 @@ refuses a file that still contains conflict markers and a change whose
 capability is behind this weld; a retired file you keep leaves `weld.json` and
 becomes yours, and a deleted file stays recorded so it is still never
 resurrected. `--all` accepts every pending change.
+
+`resolve` also accepts a file that **already holds the version this weld ships**
+but has no pending advisory, and refreshes only its baseline. That is the path
+for a payload change a project had to apply by hand, because a planned write
+depended on it: nothing is left to fold, but without the refresh the file would
+read as modified forever and weld would stop updating it. A managed file that
+holds neither its recorded content nor the shipped version is refused, so a
+half-applied change cannot be accepted by accident.
 
 ### What it deliberately does not do
 
@@ -1392,7 +1407,11 @@ in:
   `<Name>() httpx.Middleware` constructor that passes every request on, and
   `internal/middleware/<name>_test.go` is a hermetic `httptest` test of it. The
   package is separate from `internal/httpserver`, so a generated constructor
-  never collides with an identifier a capability ships there.
+  never collides with an identifier a capability ships there. The http capability
+  documents the placement rule in `internal/middleware/doc.go`: a generic
+  middleware belongs to `internal/httpx`, one that needs configuration or a
+  service belongs to `internal/middleware`, and a check on some routes only is a
+  named policy.
 - **Ownership.** Both files are recorded in `weld.json` under
   `middleware:<name>` as seams: written once, never rewritten. A repeat add is a
   no-op, and an unmanaged file at either path is a conflict.
@@ -1407,6 +1426,11 @@ in:
   `--with-dependencies` installs the `config`/`loom`/`http` chain in the same
   plan. `<name>` is lower-case letters and digits starting with a letter, and not
   a Go keyword.
+- **Reserved names.** A name a capability already ships under
+  `internal/middleware` is refused, and the error names the file: `cors` and
+  `doc` belong to `http`, and `ratelimit` to `ratelimit`. Planning a project seam
+  over a payload would declare the same constructor twice and leave the next
+  upgrade nowhere safe to write.
 
 ## `weld add listener`
 
@@ -1679,7 +1703,12 @@ file are distinct errors and neither is a silent fallback to defaults; an
 explicitly set-but-blank `HTTP_ADDR` (or `--addr`) is an error too. A parse error
 never quotes the file content, so a malformed secret cannot reach a log record.
 
-`http` uses `config.HTTP.Addr` (default `:8080`). `db` uses a typed
+`http` uses `config.HTTP.Addr` (default `:8080`) and `config.HTTP.TrustedProxies`
+(`http.trusted_proxies`, empty by default, overridden by `HTTP_TRUSTED_PROXIES`):
+the only list of reverse proxies whose `X-Forwarded-For`/`X-Real-IP` may be
+believed. Each entry is a CIDR prefix or a single address, `Validate` rejects a
+prefix with host bits set, and `Config.TrustedPrefixes()` is the total accessor the
+middleware chain uses (an unparseable entry trusts nothing). `db` uses a typed
 `host`, `port`, `user`, `password`, `name` or an explicit `dsn`, and the database
 section is validated only where the database is actually used: an http-only
 project never needs it. There is no default credential, and the password may
@@ -1753,7 +1782,7 @@ cors:
 What the policy does, and what it deliberately does not:
 
 - **A preflight is answered before the router.** `internal/httpserver/middleware.go`
-  installs `httpx.CORS` as the outermost middleware, so an `OPTIONS` preflight
+  lists `middleware.CORS(cfg)` first, so an `OPTIONS` preflight
   never reaches the mux, a route handler or a named route policy. A preflight is
   browser bookkeeping rather than application traffic, so it is not access-logged.
 - **It fails closed and it fails loudly.** An enabled section with no origin, an
@@ -1791,9 +1820,10 @@ What the policy does, and what it deliberately does not:
   `CORS_MAX_AGE_SECONDS` follow the shared precedence (environment over file), so
   an origin list is not baked into the image.
 
-`httpx.CORS` is a general middleware; the generated
-`internal/httpserver/middleware.go` is the one place that translates the typed
-`config.CORS` section into it, and it is written once and never regenerated, so a
+`httpx.CORS` is a general middleware; the generated `internal/middleware/cors.go`
+is the one place that translates the typed `config.CORS` section into it. It is a
+payload, so `weld upgrade` can improve the translation, and the chain in
+`internal/httpserver/middleware.go` is written once and never regenerated, so a
 project can reorder it, replace it or add its own middleware beside it.
 
 A project scaffolded by an earlier weld does not gain the policy from a repeat
@@ -1805,7 +1835,7 @@ that gap. It writes the payload files the project never touched
 section into `internal/config/config.go` by splicing the live marker regions into
 the newer payload, and it reports the one file it will not touch — the stable,
 project-owned `internal/httpserver/middleware.go` — with the unified diff that
-adds the `httpx.CORS` entry. Two parts stay manual, on purpose: the
+adds the `middleware.CORS(cfg)` entry. Two parts stay manual, on purpose: the
 `internal/httpserver/middleware.go` seam itself, because the project owns it, and
 the commented `cors:` block that lives in a patch snippet — a snippet already
 present in a region is never re-inserted, so add the block by hand or set the
@@ -1818,29 +1848,28 @@ present in a region is never re-inserted, so add the block by hand or set the
 and like `jwt` it changes nothing on its own: the global middleware stack is
 the project-owned `internal/httpserver/middleware.go`, which weld never edits,
 so you add the limit there. The installed `internal/ratelimit/README.md` has the
-complete `middlewareChain`; the shape is
+complete `middlewareChain`; the shape is one entry
 
 ```go
-limit, err := RateLimitMiddleware(cfg)
-if err != nil {
-	panic(err) // an enabled but invalid rate_limit section fails at startup
-}
-if limit != nil {
-	chain = append(chain, limit)
-}
+return append(chain, middleware.RateLimit(cfg))
 ```
 
-after the default `RequestID`/`AccessLog`/`Recover` entries, so a refused
-request is still logged with its request ID and carries the CORS headers.
+after the default `middleware.CORS`/`RequestID`/`ClientIP`/`AccessLog`/`Recover`
+entries, so a refused request is still logged with its request ID and address and
+carries the CORS headers. `middleware.RateLimit` returns nil while the section is
+disabled, and `Chain` skips a nil entry, so the line is harmless either way. An
+enabled but invalid section is caught by `Config.Validate` at startup.
 
 - **Algorithm.** One token bucket per client: `burst` requests at once,
   refilled at `requests_per_second`. A refused request gets `429`, the shared
   error envelope and `Retry-After` in whole seconds.
-- **Client identity.** The connection's peer address; an IPv6 client is grouped
-  by its `/64`. `X-Forwarded-For` is read only when the peer is listed in
-  `rate_limit.trusted_proxies`, and then the client is the right-most hop that
-  is not a trusted proxy, so a client cannot forge its own key. Behind a reverse
-  proxy you must list it, or every request shares the proxy's bucket.
+- **Client identity.** The address the global `ClientIP` middleware stored, so
+  the limit and the access log always agree; an IPv6 client is grouped by its
+  `/64`. That middleware reads a forwarding header only when the peer is listed
+  in `http.trusted_proxies`, and then only the last `X-Forwarded-For` item (or a
+  single `X-Real-IP`), so a client cannot forge its own key. Behind a reverse
+  proxy you must list it, or every request shares the proxy's bucket. An address
+  that cannot be parsed shares one bucket instead of exempting the request.
 - **Bounded memory.** Idle buckets are forgotten once full again, and at most
   `max_clients` clients are tracked; a new client at the cap is refused, not
   admitted unlimited.
@@ -1856,7 +1885,9 @@ rate_limit:
   requests_per_second: 10.0  # RATE_LIMIT_REQUESTS_PER_SECOND
   burst: 20                # RATE_LIMIT_BURST
   max_clients: 100000      # RATE_LIMIT_MAX_CLIENTS
-  trusted_proxies: []      # RATE_LIMIT_TRUSTED_PROXIES (comma-separated)
+
+http:
+  trusted_proxies: []      # HTTP_TRUSTED_PROXIES (comma-separated); see ClientIP
 ```
 
 ## JWT bearer tokens
@@ -2113,9 +2144,10 @@ Test conventions:
 - The generated `internal/config` test drives the loader through an injected
   `readFile`/`lookupEnv`: it covers the flag/environment/file/default precedence,
   a missing file, an invalid file that must not echo its content, a blank
-  `HTTP_ADDR` that must not fall back to the default, the separate database
-  validation, and a `Secret` sentinel that must not survive `fmt`, `logging`, JSON
-  or YAML. It also covers CORS: an omitted section is off with usable defaults,
+  `HTTP_ADDR` that must not fall back to the default, the trusted-proxy list
+  (a CIDR prefix, a single address, the environment override, an entry with host
+  bits set and an unparseable entry), the separate database validation, and a
+  `Secret` sentinel that must not survive `fmt`, `logging`, JSON or YAML. It also covers CORS: an omitted section is off with usable defaults,
   the typed section and the comma-separated `CORS_*` overrides load, a malformed
   override is an error, and the fail-closed validation rejects an enabled policy
   with no origin, a trailing slash, a missing scheme, a path, the

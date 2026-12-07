@@ -80,6 +80,21 @@ the owner is what decides which capability upgrades the file.
 toolchain rewrites them and a project legitimately keeps its own requirements
 outside the `weld:deps` region.
 
+A capability that ships a package where a project must never add a file declares
+it in `ownsPackages`:
+
+```json
+{ "ownsPackages": ["internal/httpx"] }
+```
+
+Every file the capability ships there is a payload, so an upgrade may rewrite any
+of them; a hand-written file beside them is invisible to the manifest and breaks
+silently when a signature it uses moves. `weld doctor` warns about one, and the
+warning names the package. Do not declare a package the project is meant to
+extend (`internal/config`, `internal/httpserver`, `internal/middleware`,
+`internal/data`): the check would then flag legitimate repository and section
+files.
+
 Two consequences for capability authors:
 
 - **A seam's contract change is a manual migration.** `http` 0.5.0 changed
@@ -519,18 +534,29 @@ inject fake services and guards without opening a socket.
 and policy coverage; production stays silent. `Chain(cfg, logger, handler)` is
 the lower-level entry for wrapping an already-built handler.
 
-The stack itself lives in `internal/httpserver/middleware.go`, a project-owned
-file written once and never regenerated. It declares
-`middlewareChain(cfg, logger)` as an outer-to-inner list of
-`func(http.Handler) http.Handler`; the default is `CORS` (only when `config.yml`
-enables the `cors` section), `RequestID`, `AccessLog` and `Recover`. The CORS
-middleware is first so a preflight is answered before the router and the headers
-are on the response when a policy or a handler refuses a request; the file
-translates the typed `config.CORS` section into `httpx.CORS`, so the toolkit
-stays free of the project's configuration types. No authentication or rate
-limiting is enabled by default — add such middleware there. Because the chain is
-an explicit `func(http.Handler) http.Handler`, any third-party middleware
-composes with it.
+Middleware is placed by what it depends on, and a capability must respect the
+split when it ships one:
+
+- `internal/httpx` (payload) is the generic toolkit: `RequestID`, `ClientIP`,
+  `UserAgent`, `AppVersion`, `AccessLog`, `Recover` and `ObserveResponses`. They
+  read no project configuration, so an upgrade can move them forward.
+- `internal/middleware` is where a project or a capability puts a middleware that
+  needs configuration or a service, and the config-to-middleware constructor
+  beside it (`middleware.CORS(cfg)`, `middleware.RateLimit(cfg)`). The package
+  ships `doc.go` stating the rule.
+- `internal/httpserver/middleware.go` (seam) declares
+  `middlewareChain(cfg, logger)` as an outer-to-inner list and holds no
+  implementation.
+
+The default chain is `middleware.CORS(cfg)` (nil unless `config.yml` enables the
+`cors` section), `RequestID`, `ClientIP`, `AccessLog` and `Recover`. CORS is
+first so a preflight is answered before the router and the headers are on the
+response when a policy or a handler refuses a request. `ClientIP` stores one
+address resolved from `http.trusted_proxies` (the transport peer by default) on
+the context, so the access log, a rate-limit key and a handler agree. No
+authentication or rate limiting is enabled by default — add such middleware
+there. `Chain` skips a nil entry, which is how a capability's optional
+constructor can be listed unconditionally.
 
 `internal/httpx` is the shared toolkit the generated
 business modules use: the `{code,msg,data}` JSON envelope (`JSON`, `Error`) and
@@ -540,7 +566,8 @@ configurable body limit, a content-type check, single-value and unknown-field
 rejection and an optional code-first validator callback; raw route methods on the
 router (`Router.Get`, `Router.Post`, ...), so a route built from a path constant
 never assembles a `"METHOD /path"` string by hand; the
-composable middleware (`Chain`, `RequestID`, `AccessLog`, `Recover`); and the
+composable middleware (`Chain`, `RequestID`, `ClientIP`, `UserAgent`,
+`AppVersion`, `AccessLog`, `ObserveResponses`, `Recover`); and the
 cross-origin policy (`CORS`, `CORSConfig`) the project enables from `config.yml`,
 which answers a preflight before the router, refuses a disallowed origin, method
 or header, echoes the origin instead of `"*"` when credentials are allowed, and

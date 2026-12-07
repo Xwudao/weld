@@ -15,7 +15,7 @@ database:
 rate_limit:
   enabled: true
   requests_per_second: 10
-  trusted_proxies: []
+  max_clients: 100000
 cors:
   allowed_origins: ["http://localhost:5173"]
 labels: {}
@@ -53,7 +53,7 @@ rate_limit:
   enabled: "yes"
   requests_per_second: 2.5
   burts: 40
-  trusted_proxies: 10.0.0.0/8
+  max_clients: "many"
 cors:
   allowed_origins: ["https://a.example", {host: b}]
 labels:
@@ -70,8 +70,8 @@ extra:
 		"fail http.read_timeout_seconds",
 		"warn rate_limit.burts",
 		"fail rate_limit.enabled",
+		"fail rate_limit.max_clients",
 		"warn rate_limit.requests_per_second",
-		"fail rate_limit.trusted_proxies",
 	}, "\n")
 	if got := render(findings); got != want {
 		t.Fatalf("findings:\n%s\nwant:\n%s", got, want)
@@ -111,7 +111,7 @@ database:
   <<: *base
 environment: development
 http: {addr: ":1", read_timeout_seconds: 1}
-rate_limit: {enabled: true, requests_per_second: 1, trusted_proxies: []}
+rate_limit: {enabled: true, requests_per_second: 1, max_clients: 100}
 cors: {allowed_origins: []}
 labels: {}
 extra:

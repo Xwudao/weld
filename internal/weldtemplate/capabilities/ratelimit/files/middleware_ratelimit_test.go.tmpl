@@ -1,0 +1,50 @@
+package middleware
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"__module__/internal/config"
+)
+
+func TestRateLimitIsNilWhenDisabled(t *testing.T) {
+	if limit := RateLimit(nil); limit != nil {
+		t.Fatal("RateLimit(nil) installed a middleware")
+	}
+	if limit := RateLimit(&config.Config{}); limit != nil {
+		t.Fatal("RateLimit with a disabled section installed a middleware")
+	}
+}
+
+func TestRateLimitPanicsOnAnUnvalidatedSection(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("an invalid enabled section did not panic")
+		}
+	}()
+	RateLimit(&config.Config{RateLimit: config.RateLimit{Enabled: true}})
+}
+
+func TestRateLimitEnforcesTheConfiguredBurst(t *testing.T) {
+	cfg := &config.Config{RateLimit: config.RateLimit{Enabled: true, RequestsPerSecond: 1, Burst: 2, MaxClients: 10}}
+	limit := RateLimit(cfg)
+	if limit == nil {
+		t.Fatal("an enabled section installed no middleware")
+	}
+	handler := limit(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+
+	codes := make([]int, 0, 3)
+	for i := 0; i < 3; i++ {
+		recorder := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodGet, "/", nil)
+		request.RemoteAddr = "203.0.113.7:4000"
+		handler.ServeHTTP(recorder, request)
+		codes = append(codes, recorder.Code)
+	}
+	if codes[0] != http.StatusNoContent || codes[1] != http.StatusNoContent || codes[2] != http.StatusTooManyRequests {
+		t.Fatalf("status codes = %v, want [204 204 429]", codes)
+	}
+}

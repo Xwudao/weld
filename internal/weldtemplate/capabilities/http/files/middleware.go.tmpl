@@ -1,69 +1,63 @@
 package httpserver
 
 import (
-	"time"
+	"net/netip"
 
 	"__module__/internal/config"
 	"__module__/internal/httpx"
 
 	"__module__/internal/logging"
+	"__module__/internal/middleware"
 )
 
-// middlewareChain is the project-owned middleware configuration.
+// middlewareChain is the project-owned middleware order.
 //
-// It is the one place the HTTP middleware stack is declared, and it is written
-// once when the http capability is installed: weld never regenerates this file,
-// so edits here survive every later `weld add`. Reorder the list, remove an
-// entry or append your own middleware; Chain applies whatever this returns, so
-// the Loom composition always serves this stack.
+// It is the one place the global HTTP middleware stack is ordered, and it is
+// written once when the http capability is installed: weld never regenerates
+// this file, so edits here survive every later `weld add`. Reorder the list,
+// remove an entry or append your own middleware; Chain applies whatever this
+// returns, so the Loom composition always serves this stack.
 //
 // The list is applied outer-to-inner: the first entry is the outermost wrapper,
 // so it sees a request first and the response last. The default order is
 //
 //	CORS       answers a cross-origin preflight from cors.* in config.yml
 //	RequestID  assigns and echoes X-Request-Id and stores it on the context
+//	ClientIP   resolves the client address using http.trusted_proxies
 //	AccessLog  records one structured line per request (no bodies, no query)
 //	Recover    turns a handler panic into a logged 500 error envelope
 //
-// CORS is first and only installed when config.yml enables it: a preflight is
-// answered before the router, and the headers are already on the response when
+// CORS is first and only installed when config.yml enables it — its constructor
+// returns nil while the section is off, and Chain skips a nil entry: a preflight
+// is answered before the router, and the headers are already on the response when
 // anything further in can refuse the request, so a browser sees the real status
 // (401, 403, 500) instead of an opaque CORS failure. A preflight is
 // deliberately not access-logged; it is browser bookkeeping, not application
 // traffic.
 //
+// ClientIP runs before AccessLog and before any keyed limit, so the log line and
+// the limit read the same address. It stores the transport peer unless
+// http.trusted_proxies names the proxy in front of this server; with an empty
+// list a client-supplied forwarding header is ignored entirely.
+//
 // No authentication or rate limiting is enabled by default: add such middleware
-// here when the project needs it. Authorization belongs in the named route
-// policies (policy.go), which run inside this chain and are never bypassed by
-// CORS. The base CLI installs none of this, because it has no HTTP server.
+// here when the project needs it, in the order it must run. A middleware the
+// project adds lives in internal/middleware (`weld add middleware <name>`); a
+// capability that ships a configurable one, such as ratelimit's
+// middleware.RateLimit(cfg), is appended here in one line. Authorization belongs
+// in the named route policies (policy.go), which run inside this chain and are
+// never bypassed by CORS. The base CLI installs none of this, because it has no
+// HTTP server.
 func middlewareChain(cfg *config.Config, logger logging.Logger) []httpx.Middleware {
-	chain := make([]httpx.Middleware, 0, 4)
-	if cors := corsMiddleware(cfg); cors != nil {
-		chain = append(chain, cors)
+	var trusted []netip.Prefix
+	if cfg != nil {
+		trusted = cfg.TrustedPrefixes()
 	}
-	return append(chain,
+	return []httpx.Middleware{
+		middleware.CORS(cfg),
 		httpx.RequestID(),
+		httpx.ClientIP(trusted...),
 		httpx.AccessLog(logger),
 		httpx.Recover(logger),
-	)
-}
-
-// corsMiddleware translates the typed cors section into the toolkit's policy.
-//
-// It returns nil when the section is disabled, so a project that needs no CORS
-// installs no middleware and pays nothing. The translation lives here rather
-// than in internal/httpx so the toolkit stays free of the project's
-// configuration types and usable by a project that configures CORS in code.
-func corsMiddleware(cfg *config.Config) httpx.Middleware {
-	if cfg == nil || !cfg.CORS.Enabled {
-		return nil
 	}
-	return httpx.CORS(httpx.CORSConfig{
-		AllowedOrigins:   cfg.CORS.AllowedOrigins,
-		AllowedMethods:   cfg.CORS.AllowedMethods,
-		AllowedHeaders:   cfg.CORS.AllowedHeaders,
-		ExposedHeaders:   cfg.CORS.ExposedHeaders,
-		AllowCredentials: cfg.CORS.AllowCredentials,
-		MaxAge:           time.Duration(cfg.CORS.MaxAgeSeconds) * time.Second,
-	})
 }

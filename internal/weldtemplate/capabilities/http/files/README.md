@@ -8,7 +8,10 @@ and hooks only. No global route registry or default mux is used.
 
 | File | Responsibility |
 | --- | --- |
-| `httpserver/middleware.go` | Global middleware order and configuration-driven CORS |
+| `httpserver/middleware.go` | Global middleware order only |
+| `middleware/doc.go` | Where a middleware belongs: toolkit, this package, or a policy |
+| `middleware/cors.go` | Translate `cors.*` from config.yml into the toolkit policy |
+| `middleware/<name>.go` | Project middleware (`weld add middleware <name>`) |
 | `httpserver/mounts.go` | API and per-module mount prefixes |
 | `httpserver/policy.go` | Policy names, without business service imports |
 | `di/http_policies.go` | Inject authentication services and build named policies |
@@ -91,11 +94,35 @@ redacted 500. Standalone routers can use `WithErrorHandler`; groups inherit it.
 Raw handlers own their error responses.
 
 Middleware composes outermost first. The default order is CORS, RequestID,
-AccessLog, Recover. CORS preflights intentionally bypass access logging.
+ClientIP, AccessLog, Recover. CORS preflights intentionally bypass access logging.
 Recover independently tracks writes, flushes and hijacks; a panic after response
 commitment aborts rather than appending an error envelope. ResponseController
 works through wrappers exposing `Unwrap`; access logging also records aborted
 responses.
+
+Three places hold middleware, and the split is deliberate:
+
+- `internal/httpx` is the toolkit weld owns: `RequestID`, `ClientIP`,
+  `UserAgent`, `AppVersion`, `AccessLog`, `Recover`, `ObserveResponses`. They read
+  no project configuration, so weld can upgrade them. Do not add project code
+  there; an upgrade would have to merge around it.
+- `internal/middleware` is where the project and a capability put middleware and
+  their configuration-to-middleware constructors. This is the only place a new
+  middleware belongs.
+- `internal/httpserver/middleware.go` orders the chain and does nothing else.
+
+`ClientIP` stores one resolved address for the request. It is the transport peer
+by default: with an empty `http.trusted_proxies` list a client-supplied
+`X-Forwarded-For` or `X-Real-IP` is ignored. When the peer is listed, one
+`X-Real-IP` value wins, otherwise the last `X-Forwarded-For` item does; earlier
+items are never used, because a proxy that appends without stripping lets a
+client invent them. Read it with `httpx.ClientIPFrom(r.Context())`;
+`httpx.ResolveClientIP` is the same resolution for code outside the chain. A
+rate-limit key uses the stored address so the log and the limit agree.
+
+A check that only some routes need is a named policy, not middleware: declare the
+name in `httpserver/policy.go`, build it in `di/http_policies.go`. A policy is
+never bypassed by CORS or by route ordering.
 
 ## Typed clients between projects (preview)
 

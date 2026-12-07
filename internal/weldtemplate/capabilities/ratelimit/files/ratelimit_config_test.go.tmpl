@@ -28,7 +28,7 @@ func rateLimitLoader(files, env map[string]string) *Loader {
 // supplies the section, the environment overrides it, and an omitted setting
 // gets the explicit default.
 func TestRateLimitLoadsFileEnvironmentAndDefaults(t *testing.T) {
-	file := "rate_limit:\n  enabled: true\n  requests_per_second: 2.5\n  trusted_proxies: [\"10.0.0.0/8\"]\n"
+	file := "rate_limit:\n  enabled: true\n  requests_per_second: 2.5\n"
 
 	cfg, err := rateLimitLoader(map[string]string{DefaultPath: file}, nil).Load("")
 	if err != nil {
@@ -36,7 +36,7 @@ func TestRateLimitLoadsFileEnvironmentAndDefaults(t *testing.T) {
 	}
 	got := cfg.RateLimit
 	if !got.Enabled || got.RequestsPerSecond != 2.5 || got.Burst != DefaultRateLimitBurst ||
-		got.MaxClients != DefaultRateLimitMaxClients || strings.Join(got.TrustedProxies, ",") != "10.0.0.0/8" {
+		got.MaxClients != DefaultRateLimitMaxClients {
 		t.Fatalf("RateLimit from file = %+v", got)
 	}
 	if err := cfg.ValidateRateLimit(); err != nil {
@@ -48,13 +48,12 @@ func TestRateLimitLoadsFileEnvironmentAndDefaults(t *testing.T) {
 		EnvRateLimitRequestsPerSecond: "7",
 		EnvRateLimitBurst:             "9",
 		EnvRateLimitMaxClients:        "50",
-		EnvRateLimitTrustedProxies:    "",
 	}).Load("")
 	if err != nil {
 		t.Fatalf("Load with environment: %v", err)
 	}
 	got = cfg.RateLimit
-	if got.Enabled || got.RequestsPerSecond != 7 || got.Burst != 9 || got.MaxClients != 50 || len(got.TrustedProxies) != 0 {
+	if got.Enabled || got.RequestsPerSecond != 7 || got.Burst != 9 || got.MaxClients != 50 {
 		t.Fatalf("RateLimit with environment = %+v", got)
 	}
 }

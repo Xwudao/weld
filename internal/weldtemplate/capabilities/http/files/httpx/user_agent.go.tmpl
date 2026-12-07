@@ -1,0 +1,26 @@
+package httpx
+
+import (
+	"context"
+	"net/http"
+)
+
+type userAgentKey struct{}
+
+// UserAgent stores the request's User-Agent on the context for a handler that
+// audits, logs or displays it. It never rewrites the request, and a missing
+// User-Agent is stored as the empty string.
+func UserAgent() Middleware {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userAgentKey{}, r.UserAgent())))
+		})
+	}
+}
+
+// UserAgentFrom returns the user agent UserAgent stored, or "" when the
+// middleware is not installed or the client sent none.
+func UserAgentFrom(ctx context.Context) string {
+	value, _ := ctx.Value(userAgentKey{}).(string)
+	return value
+}

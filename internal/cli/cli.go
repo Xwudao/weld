@@ -28,7 +28,7 @@ import (
 
 const (
 	progName = "weld"
-	version  = "0.5.5"
+	version  = "0.6.0"
 )
 
 // Run executes a weld invocation and returns a non-nil error on failure. It
@@ -656,9 +656,9 @@ Capabilities:
                     stores validated claims on the request context; installing it
                     issues no token and guards no route (requires http)
   ratelimit (add)   Opt-in per-client HTTP rate limit: an in-memory token bucket
-                    per client address, trusted-proxy-aware, answering 429 with
-                    Retry-After; installing it limits nothing until you add
-                    httpserver.RateLimitMiddleware to the chain in
+                    per client address (the ClientIP the chain resolved),
+                    answering 429 with Retry-After; installing it limits nothing
+                    until you append middleware.RateLimit(cfg) to the chain in
                     internal/httpserver/middleware.go (requires http)
   user   (add)      Opt-in user accounts: PostgreSQL users migration, sqlc
                     queries in the single sqlc.yaml, a repository under
@@ -727,7 +727,9 @@ Middleware:
   <Name>() httpx.Middleware constructor, and a hermetic test beside it. Both are
   written once and are yours. The middleware is not wired automatically: the
   stack is declared in the project-owned internal/httpserver/middleware.go, so
-  add middleware.<Name>() to the list middlewareChain returns. It requires http;
+  add middleware.<Name>() to the list middlewareChain returns. A name a
+  capability already ships under internal/middleware (cors, doc, ratelimit) is
+  refused, because the two would declare the same constructor. It requires http;
   --with-dependencies installs the config/loom/http chain first.
 
 Listeners:
@@ -775,7 +777,9 @@ Database:
 
 Diagnostics:
   doctor runs read-only checks on the manifest, weld.yml, config.yml, managed-file
-  drift, go.mod, installed tools, generated Loom and enum files and the db
+  drift, hand-written Go files in a package a capability owns outright (http
+  declares internal/httpx), go.mod, installed tools, generated Loom and enum
+  files and the db
   migration layout. Warnings are advisory; failures exit non-zero. --json prints
   the report for CI. It never writes, builds or connects to a service.
 

@@ -11,9 +11,17 @@
 //     and an optional code-first validator callback, plus the Router and typed
 //     endpoint helpers (Get, Post, NoInput, ...) that bind and respond for a
 //     handler;
-//   - the composable net/http middleware and the three middlewares the generated
-//     server installs by default (RequestID, AccessLog, Recover), alongside the
-//     named route policies a module references and the composition root defines.
+//   - the composable net/http middleware and the four middlewares the generated
+//     server installs by default (RequestID, ClientIP, AccessLog, Recover),
+//     alongside the named route policies a module references and the composition
+//     root defines.
+//
+// The middleware and the request metadata it stores are deliberately generic:
+// RequestID, ClientIP, UserAgent and AppVersion each resolve one fact once and
+// put it on the context, ObserveResponses reports a completed status, and
+// nothing here reads the project's configuration. A middleware that needs
+// configuration or a service is built in internal/middleware instead, so this
+// package stays a toolkit weld can upgrade without touching project code.
 //
 // It uses the standard library and the project's logging interface. It does not
 // import the project's go-validate rules: binding takes a validator

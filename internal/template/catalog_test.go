@@ -89,6 +89,24 @@ func TestHTTPCapabilityLoads(t *testing.T) {
 	if !configLocal || !configExample {
 		t.Errorf("http patches = %+v, want config.yml and config.example.yml", capability.Patches)
 	}
+	// The toolkit is a package weld owns outright: `weld doctor` warns about a
+	// hand-written file there, because an upgrade may rewrite every payload
+	// beside it.
+	if got, want := strings.Join(capability.OwnsPackages, ","), "internal/httpx"; got != want {
+		t.Errorf("ownsPackages = %q, want %q", got, want)
+	}
+}
+
+// TestOwnsPackagesRejectsANonDirectoryPath proves the descriptor field cannot be
+// used to point the ownership check at a file or the repository root, where it
+// would warn about unrelated code.
+func TestOwnsPackagesRejectsANonDirectoryPath(t *testing.T) {
+	for _, entry := range []string{"internal/httpx/", "/internal", "internal", "internal/../httpx"} {
+		capability := &Capability{Name: "demo", Version: "0.1.0", Kind: KindAdd, OwnsPackages: []string{entry}}
+		if err := capability.validate(); err == nil || !strings.Contains(err.Error(), "ownsPackages") {
+			t.Errorf("validate accepts ownsPackages %q: %v", entry, err)
+		}
+	}
 }
 
 // TestConfigCapabilityLoads pins the config capability's shape: it is additive,

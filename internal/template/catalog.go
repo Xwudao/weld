@@ -154,6 +154,13 @@ type Capability struct {
 	// the composed application follows the installed capabilities without a
 	// runtime registry.
 	DI *DISpec `json:"di,omitempty"`
+	// OwnsPackages lists project directories the capability owns outright: every
+	// file it ships there is a payload, so weld may rewrite any of them on
+	// upgrade. `weld doctor` warns about a hand-written Go file in one of them,
+	// because the upgrade cannot see it and a changed signature beside it is a
+	// silent break. A package the project is meant to extend (internal/config,
+	// internal/httpserver, internal/middleware) must not be listed.
+	OwnsPackages []string `json:"ownsPackages,omitempty"`
 	// Changes is the capability's changelog. `weld upgrade` prints every entry
 	// newer than the version a project recorded, so whoever folds a seam diff in
 	// — a person or an agent — reads why the payload moved and which manual steps
@@ -307,6 +314,12 @@ func (c *Capability) validate() error {
 		}
 		if err := c.requireSource(patch.Source); err != nil {
 			return err
+		}
+	}
+	for _, dir := range c.OwnsPackages {
+		clean := path.Clean(dir)
+		if clean != dir || !strings.Contains(dir, "/") || strings.HasPrefix(dir, "/") {
+			return fmt.Errorf("capability %q: ownsPackages entry %q must be a clean relative directory path", c.Name, dir)
 		}
 	}
 	for _, change := range c.Changes {

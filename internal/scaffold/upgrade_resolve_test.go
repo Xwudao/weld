@@ -236,8 +236,12 @@ func TestResolveRefusesUnfinishedOrUnknownChanges(t *testing.T) {
 		t.Fatalf("resolve of a capability that is behind: %v", err)
 	}
 	downgrade(t, dir, "http", capabilityVersion(t, "http"))
-	if _, err := Resolve(req, []string{"internal/httpserver/server.go"}, false); err == nil || !strings.Contains(err.Error(), "no pending upgrade change") {
-		t.Fatalf("resolve of a file with nothing pending: %v", err)
+	if _, err := Resolve(req, []string{"internal/httpserver/health.go"}, false); err == nil || !strings.Contains(err.Error(), "not a managed file") {
+		t.Fatalf("resolve of an unmanaged path: %v", err)
+	}
+	edited(t, dir, "internal/httpserver/server.go", "not the shipped version\n")
+	if _, err := Resolve(req, []string{"internal/httpserver/server.go"}, false); err == nil || !strings.Contains(err.Error(), "does not hold the version this weld ships") {
+		t.Fatalf("resolve of a managed file that holds neither the shipped nor a folded version: %v", err)
 	}
 	if _, err := Resolve(req, nil, false); err == nil {
 		t.Fatal("resolve with no paths and no --all succeeded")
@@ -322,5 +326,49 @@ func TestUpgradeLeavesAProjectEditWhenThePayloadDidNotMove(t *testing.T) {
 		if operation.Path == file {
 			t.Fatalf("an edited file is planned for writing: %+v", operation)
 		}
+	}
+}
+
+// TestResolveAcceptsAFileThatAlreadyHoldsTheShippedVersion proves a project that
+// applied a payload change by hand can still move the baseline: nothing has to be
+// folded, but the record has to catch up, or every later upgrade would report the
+// file as modified and stop updating it.
+func TestResolveAcceptsAFileThatAlreadyHoldsTheShippedVersion(t *testing.T) {
+	t.Parallel()
+	dir := create(t, t.TempDir())
+	add(t, dir, "mail")
+
+	const file = "internal/mailsender/README.md"
+	shipped := readFile(t, filepath.Join(dir, file))
+	// Stand in for a project whose baseline is an older payload, which then
+	// applied the shipped version itself so a dependent change could compile.
+	weldWrote(t, dir, "mail", file, "# older payload\n")
+	writeProjectFile(t, dir, file, shipped)
+
+	result, err := Resolve(Request{Dir: dir, Catalog: newCatalog()}, []string{file}, false)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if len(result.Resolved) != 1 || result.Resolved[0].Reason != ReasonSettled {
+		t.Fatalf("resolved = %+v, want one settled change", result.Resolved)
+	}
+	if err := result.Apply(); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	manifest := mustLoad(t, dir)
+	if drift := manifest.Drift(dir); len(drift) != 0 {
+		t.Fatalf("drift after accepting the shipped version: %+v", drift)
+	}
+	if len(manifest.Pending) != 0 {
+		t.Fatalf("pending changes survived the resolve: %+v", manifest.Pending)
+	}
+	// The refreshed baseline must be the shipped version, not the live file: the
+	// next payload change has to reach this project.
+	entry, ok := manifest.FileEntry(file)
+	if !ok {
+		t.Fatal("the file left the manifest")
+	}
+	if entry.SHA256 != project.HashContent([]byte(shipped)) {
+		t.Fatal("the baseline is not the shipped version")
 	}
 }
