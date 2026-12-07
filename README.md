@@ -399,6 +399,10 @@ Capabilities:
   override it with `REDIS_PREFIX` (an empty value clears the YAML prefix).
   Build namespaced keys with `cfg.RedisKeys().Key("session", "42")`; the
   client does not rewrite keys, and changing the prefix does not migrate data.
+  `internal/rediskey` carries the helpers a project would otherwise fork:
+  `Sub` for a module's own namespace, `Keyf` for a formatted last part, `Hash`
+  to keep a client-supplied value out of a key, and `DateIn`/`DayIn` for a day
+  bucket in a zone the caller names.
 - `events` (add) — an opt-in in-process event dispatcher: `events.On[E]`
   registers a listener keyed on the event's concrete Go type and `Publish` runs
   every listener for that type synchronously, in registration order, joining

@@ -1,32 +1,105 @@
-// Package rediskey joins logical Redis key parts within an optional namespace.
+// Package rediskey builds the Redis keys and channel names of __name__.
+//
+// A Space carries the namespace from redis.prefix (config.Config.RedisKeys), so
+// several deployments can share one Redis without their keys colliding. Narrow
+// it per module with Sub, and build every key through it: a key assembled by
+// string concatenation somewhere else is one that a changed prefix silently
+// stops finding.
+//
+// The package imports nothing from the application, so config can depend on it
+// and it stays usable from a job, a migration or a test.
 package rediskey
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"strings"
-	"unicode"
+	"time"
 )
+
+// separator is the key and channel separator. Redis has no hierarchy, so the
+// colon is a convention that tools and humans read as one.
+const separator = ":"
+
+// CompactDate is the layout for a day bucket written as 20060102. It sorts and
+// slices as text, which is what makes it usable in a key. Use time.DateOnly
+// when a readable 2006-01-02 is wanted instead.
+const CompactDate = "20060102"
 
 // Space is a key namespace. Its zero value produces unprefixed keys.
 type Space struct {
 	prefix string
 }
 
-// New returns a namespace with surrounding whitespace and trailing separators
-// removed. An empty prefix disables namespacing.
-func New(prefix string) Space {
-	return Space{prefix: strings.TrimRightFunc(strings.TrimSpace(prefix), func(r rune) bool {
-		return r == ':' || unicode.IsSpace(r)
-	})}
+// Prefix returns the namespace, or "" when keys are unprefixed. A caller that
+// reports or logs where its keys live reads this instead of rebuilding it.
+func (s Space) Prefix() string {
+	return s.prefix
 }
 
-// Key joins key parts with colons and prepends the namespace if configured.
+// New returns a namespace with surrounding blanks and trailing separators
+// removed, so "site" and "site:" name the same namespace. An empty prefix
+// disables namespacing, which keeps a single-deployment Redis readable.
+func New(prefix string) Space {
+	return Space{prefix: Normalize(prefix)}
+}
+
+// Normalize applies New's rule to a prefix: surrounding blanks and separators are
+// removed from both ends, so ":site:" and "site" name the same namespace and a
+// stray leading colon cannot open an empty key segment. It is exposed so a
+// validator can reject a value that normalizes to nothing instead of trusting
+// that New did.
+func Normalize(prefix string) string {
+	return strings.Trim(strings.TrimSpace(prefix), separator+" \t\r\n")
+}
+
+// Sub returns the Space nested under parts, so a module keys under its own name
+// without repeating the root prefix.
+func (s Space) Sub(parts ...string) Space {
+	return Space{prefix: s.Key(parts...)}
+}
+
+// Key joins parts behind the namespace. Without parts it is the namespace
+// itself, which is what a channel name or a scan pattern wants.
 func (s Space) Key(parts ...string) string {
 	if len(parts) == 0 {
 		return s.prefix
 	}
-	key := strings.Join(parts, ":")
+	key := strings.Join(parts, separator)
 	if s.prefix == "" {
 		return key
 	}
-	return s.prefix + ":" + key
+	return s.prefix + separator + key
+}
+
+// Keyf formats the last part of a key, for an id or a day that is not a plain
+// string: Sub("gateway").Keyf("mapping-health:%d", id).
+func (s Space) Keyf(format string, args ...any) string {
+	return s.Key(fmt.Sprintf(format, args...))
+}
+
+// Hash is the hex SHA-256 of value. It bounds a key's length and keeps an
+// address, an email or another client-supplied value out of the key name, so a
+// key cannot be steered or enumerated by whoever chose it.
+func Hash(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
+}
+
+// DateIn formats t in loc's day, whatever zone t carries, so a request that
+// arrives in UTC and one that arrives with a zone never land in different day
+// buckets. The caller names the zone: a library cannot know which day the
+// deployment's users are in, and the server's own zone would make the bucket
+// depend on where the process happens to run. A nil loc means UTC.
+func DateIn(t time.Time, loc *time.Location, layout string) string {
+	if loc == nil {
+		loc = time.UTC
+	}
+	return t.In(loc).Format(layout)
+}
+
+// DayIn is DateIn with CompactDate, the shape a day bucket uses.
+func DayIn(t time.Time, loc *time.Location) string {
+	return DateIn(t, loc, CompactDate)
 }

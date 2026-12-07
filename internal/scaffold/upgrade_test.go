@@ -1070,3 +1070,53 @@ var _ = http.MethodGet
 		t.Fatalf("http version = %q, want %q", got, want)
 	}
 }
+
+// TestUpgradeRedisAddsTheKeyHelpers proves an installed project gains the
+// rediskey helpers instead of keeping a fork: the file is payload, so the
+// upgrade rewrites it while the project has not touched it, and the test that
+// pins the helpers arrives with them.
+func TestUpgradeRedisAddsTheKeyHelpers(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	dir := create(t, root)
+	add(t, dir, "redis")
+
+	// Stand in for a project installed before the helpers existed.
+	const keyFile = "internal/rediskey/rediskey.go"
+	const testFile = "internal/rediskey/rediskey_test.go"
+	if err := os.Remove(filepath.Join(dir, testFile)); err != nil {
+		t.Fatalf("remove %s: %v", testFile, err)
+	}
+	forget(t, dir, testFile)
+	older := `package rediskey
+
+import "strings"
+
+type Space struct{ prefix string }
+
+func New(prefix string) Space { return Space{prefix: strings.TrimSpace(prefix)} }
+
+func (s Space) Key(parts ...string) string { return strings.Join(append([]string{s.prefix}, parts...), ":") }
+`
+	weldWrote(t, dir, "redis", keyFile, older)
+	downgrade(t, dir, "redis", "0.2.0")
+
+	result := upgrade(t, dir, []string{"redis"}, false)
+	if err := result.Apply(); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	for path, want := range map[string]string{
+		keyFile:  "func Hash(value string) string",
+		testFile: "func TestHashBoundsAndScopesAClientValue",
+	} {
+		if got := readFile(t, filepath.Join(dir, path)); !strings.Contains(got, want) {
+			t.Errorf("%s does not carry %q:\n%s", path, want, got)
+		}
+	}
+	if got, want := mustLoad(t, dir).CapabilityVersion("redis"), capabilityVersion(t, "redis"); got != want {
+		t.Fatalf("redis version = %q, want %q", got, want)
+	}
+	if !buildAndTestGeneratedProject(t, dir) {
+		t.Skip("cannot resolve the generated project's dependencies (network/module cache unavailable)")
+	}
+}

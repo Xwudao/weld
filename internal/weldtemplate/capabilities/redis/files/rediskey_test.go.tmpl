@@ -1,0 +1,124 @@
+package rediskey_test
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"__module__/internal/rediskey"
+)
+
+// TestKeyJoinsPartsBehindThePrefix proves a key is only ever built through a
+// Space: the prefix is normalized once and every part lands behind it.
+func TestKeyJoinsPartsBehindThePrefix(t *testing.T) {
+	for _, tc := range []struct {
+		prefix string
+		parts  []string
+		want   string
+	}{
+		{prefix: "site", parts: []string{"session", "42"}, want: "site:session:42"},
+		{prefix: " site: ", parts: []string{"a"}, want: "site:a"},
+		{prefix: "", parts: []string{"session", "42"}, want: "session:42"},
+		{prefix: "site", parts: nil, want: "site"},
+		{prefix: "", parts: nil, want: ""},
+	} {
+		if got := rediskey.New(tc.prefix).Key(tc.parts...); got != tc.want {
+			t.Errorf("New(%q).Key(%v) = %q, want %q", tc.prefix, tc.parts, got, tc.want)
+		}
+	}
+}
+
+// TestSubNestsWithoutRepeatingTheRoot proves a module keys under its own name
+// while the root prefix is applied once, so changing redis.prefix moves every
+// module's keys together.
+func TestSubNestsWithoutRepeatingTheRoot(t *testing.T) {
+	root := rediskey.New("site")
+	module := root.Sub("gateway")
+	if got := module.Key("mapping-health:1"); got != "site:gateway:mapping-health:1" {
+		t.Fatalf("module key = %q", got)
+	}
+	if got := module.Sub("cache").Key("x"); got != "site:gateway:cache:x" {
+		t.Fatalf("nested key = %q", got)
+	}
+	if got := module.Prefix(); got != "site:gateway" {
+		t.Fatalf("module prefix = %q", got)
+	}
+	if got := root.Prefix(); got != "site" {
+		t.Fatalf("root prefix = %q", got)
+	}
+}
+
+// TestKeyfFormatsTheLastPart proves a numeric id does not need to be formatted
+// into a string at every call site, and that an unprefixed Space still works.
+func TestKeyfFormatsTheLastPart(t *testing.T) {
+	if got := rediskey.New("site").Sub("gateway").Keyf("mapping-health:%d", 7); got != "site:gateway:mapping-health:7" {
+		t.Fatalf("prefixed Keyf = %q", got)
+	}
+	if got := rediskey.New("").Keyf("limit:%s", "ip"); got != "limit:ip" {
+		t.Fatalf("unprefixed Keyf = %q", got)
+	}
+}
+
+// TestNormalizeIsTheRuleNewApplies proves a validator sees exactly the prefix
+// New will use, so it can reject a value that would leave no namespace.
+func TestNormalizeIsTheRuleNewApplies(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"site", "site"},
+		{"  site ::  ", "site"},
+		{" :site: ", "site"},
+		{"", ""},
+		{" : ", ""},
+	} {
+		if got := rediskey.Normalize(tc.in); got != tc.want {
+			t.Errorf("Normalize(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+		if got := rediskey.New(tc.in).Prefix(); got != tc.want {
+			t.Errorf("New(%q).Prefix() = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// TestHashBoundsAndScopesAClientValue proves a client-supplied value becomes a
+// fixed-length, opaque key part: it cannot grow the key, steer it into another
+// namespace, or be read back out of a key listing.
+func TestHashBoundsAndScopesAClientValue(t *testing.T) {
+	value := "user@example.com"
+	hashed := rediskey.Hash(value)
+	if len(hashed) != 64 {
+		t.Fatalf("Hash length = %d, want 64", len(hashed))
+	}
+	if strings.Contains(hashed, value) {
+		t.Fatal("the hash carries the value it hashes")
+	}
+	if hashed != rediskey.Hash(value) {
+		t.Fatal("Hash is not deterministic")
+	}
+	if hashed == rediskey.Hash(value+" ") {
+		t.Fatal("Hash ignores a trailing blank")
+	}
+	if got := rediskey.New("site").Sub("reset").Key(rediskey.Hash(value)); got != "site:reset:"+hashed {
+		t.Fatalf("hashed key = %q", got)
+	}
+}
+
+// TestDayInUsesTheCallersZone proves a day bucket is decided by the zone the
+// caller names, not by the zone the timestamp happens to carry, so a request in
+// UTC and the same moment in UTC+8 land in the same bucket.
+func TestDayInUsesTheCallersZone(t *testing.T) {
+	shanghai := time.FixedZone("Asia/Shanghai", 8*60*60)
+	instant := time.Date(2026, 3, 1, 20, 30, 0, 0, time.UTC)
+	if got, want := rediskey.DayIn(instant, shanghai), "20260302"; got != want {
+		t.Fatalf("DayIn = %q, want %q", got, want)
+	}
+	if got, want := rediskey.DayIn(instant.In(shanghai), time.UTC), "20260301"; got != want {
+		t.Fatalf("DayIn of a zoned time = %q, want %q", got, want)
+	}
+	if got, want := rediskey.DateIn(instant, time.UTC, time.DateOnly), "2026-03-01"; got != want {
+		t.Fatalf("DateIn = %q, want %q", got, want)
+	}
+	// A missing zone is UTC, never the machine's: a bucket must not move because
+	// the process was restarted on a server in another timezone.
+	if got, want := rediskey.DayIn(instant, nil), "20260301"; got != want {
+		t.Fatalf("DayIn without a zone = %q, want the UTC day %q", got, want)
+	}
+}

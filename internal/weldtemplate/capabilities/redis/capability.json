@@ -1,7 +1,16 @@
 {
   "name": "redis",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "changes": [
+    {
+      "version": "0.3.0",
+      "summary": "internal/rediskey gains the key-building helpers a project otherwise forks: Sub, Keyf, Prefix, Normalize, Hash (hex SHA-256), DateIn/DayIn with an explicit zone, and CompactDate; redis.prefix keeps its meaning, so no existing key moves.",
+      "actions": [
+        "if the project forked internal/rediskey, move its call sites to the shipped helpers and delete the fork: New still accepts an empty prefix (unprefixed keys), and the strictness a fork added belongs in config's ValidateRedis",
+        "replace a local date helper with rediskey.DateIn(t, loc, layout) or rediskey.DayIn(t, loc) and pass the zone explicitly; the package no longer assumes one",
+        "replace a local hash helper with rediskey.Hash(value) so a client-supplied value never becomes part of the key itself"
+      ]
+    },
     {
       "version": "0.2.0",
       "summary": "Optional Redis key namespace via redis.prefix and Config.RedisKeys; the empty default keeps existing keys unchanged.",
@@ -15,6 +24,7 @@
     { "path": "internal/config/redis.go", "source": "files/redis_config.go.tmpl" },
     { "path": "internal/config/redis_test.go", "source": "files/redis_config_test.go.tmpl" },
     { "path": "internal/rediskey/rediskey.go", "source": "files/rediskey.go.tmpl" },
+    { "path": "internal/rediskey/rediskey_test.go", "source": "files/rediskey_test.go.tmpl" },
     { "path": "internal/redisclient/redisclient.go", "source": "files/redisclient.go.tmpl" },
     { "path": "internal/redisclient/redisclient_test.go", "source": "files/redisclient_test.go.tmpl" },
     { "path": "internal/redisclient/README.md", "source": "files/README.md" },

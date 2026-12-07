@@ -162,8 +162,13 @@ func TestAddMultipleCapabilitiesInOneCommand(t *testing.T) {
 	if err != nil {
 		t.Fatalf("add redis mail: %v", err)
 	}
-	if !strings.Contains(out, "redis 0.2.0 is already installed") {
-		t.Fatalf("repeat capability note missing: %q", out)
+	// Read the version from the catalog: a payload bump must not break this.
+	redis, err := template.Load().Get("redis")
+	if err != nil {
+		t.Fatalf("load redis: %v", err)
+	}
+	if note := "redis " + redis.Version + " is already installed"; !strings.Contains(out, note) {
+		t.Fatalf("repeat capability note %q missing: %q", note, out)
 	}
 	if strings.Contains(out, "installing required capability \"redis\"") {
 		t.Fatalf("add reinstalled redis: %q", out)
