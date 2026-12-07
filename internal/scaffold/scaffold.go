@@ -181,6 +181,12 @@ func (r *Result) Apply() (err error) {
 	// that already exist before the plan is written are collected first: a project
 	// that does not build yet stays upgradable, and only a diagnostic this plan
 	// introduces is a failure.
+	//
+	// That check and every later step run with -mod=mod, so any of them may rewrite
+	// the toolchain-owned module files. Capture their content before the first one:
+	// a rewrite this run caused is then refreshed, while a file the project changed
+	// earlier keeps the baseline it recorded.
+	moduleBefore := captureModuleFileHashes(r.Dir)
 	var before []string
 	if len(r.Verify) > 0 {
 		if output, err := goCheck(r.Dir, r.Verify); err != nil {
@@ -226,7 +232,6 @@ func (r *Result) Apply() (err error) {
 			paths = append(paths, goModPath, goSumPath)
 		}
 	}
-	moduleBefore := captureModuleFileHashes(r.Dir)
 	snapshot, err := project.TakeSnapshot(r.Dir, paths)
 	if err != nil {
 		return err
@@ -249,17 +254,6 @@ func (r *Result) Apply() (err error) {
 		}
 		generated = append(generated, path.Join(r.DIPackage, "loom_gen.go"))
 	}
-	if r.GenerateLoom || len(r.Verify) > 0 {
-		// The generator and the check both run with -mod=mod, so they may rewrite
-		// the module files as they resolve the module graph. Record only a file
-		// this run actually changed: refreshing a file weld did not write absorbs
-		// the project's own edit into the baseline `weld upgrade` trusts.
-		for _, name := range []string{goModPath, goSumPath} {
-			if moduleFileChanged(r.Dir, moduleBefore, name) {
-				generated = append(generated, name)
-			}
-		}
-	}
 	if len(r.Verify) > 0 {
 		output, err := goCheck(r.Dir, r.Verify)
 		if err != nil {
@@ -270,6 +264,20 @@ func (r *Result) Apply() (err error) {
 			r.Notes = append(r.Notes, fmt.Sprintf(
 				"`go %s` still fails after this change, with the same diagnostics as before it, so the upgrade was kept",
 				strings.Join(r.Verify, " ")))
+		}
+	}
+	// The generator and the check both run with -mod=mod, so they may rewrite the
+	// module files as they resolve the module graph. Decide only here, after every
+	// step that can write them: a check that pulls in a new test-only dependency
+	// changes go.mod after the files were written, and refreshing too early leaves
+	// a baseline that reports the toolchain's own edit as drift. Record only a
+	// file this run actually changed, because refreshing a file weld did not write
+	// absorbs the project's own edit into the baseline `weld upgrade` trusts.
+	if r.GenerateLoom || len(r.Verify) > 0 {
+		for _, name := range []string{goModPath, goSumPath} {
+			if moduleFileChanged(r.Dir, moduleBefore, name) {
+				generated = append(generated, name)
+			}
 		}
 	}
 	if err := project.RefreshManifest(r.Dir, generated...); err != nil {
