@@ -633,15 +633,48 @@ func TestAddWebDoesNotTouchUnrelatedFiles(t *testing.T) {
 	}
 }
 
-// goModTidy resolves the generated project's test-only dependencies. It returns
-// false when they cannot be fetched (no network or module cache), so the caller
-// can skip rather than fail on an environment limitation.
+// Only explicit connectivity failures justify skipping a generated project.
+// Missing imports, invalid versions and malformed go.mod files are test failures.
+func dependencyNetworkFailure(output string) bool {
+	for _, line := range strings.Split(output, "\n") {
+		if !strings.Contains(line, "Get \"") && !strings.Contains(line, "dial tcp") {
+			continue
+		}
+		for _, reason := range []string{"no such host", "network is unreachable", "connection refused", "i/o timeout", "TLS handshake timeout"} {
+			if strings.Contains(line, reason) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func TestDependencyNetworkFailure(t *testing.T) {
+	for output, want := range map[string]bool{
+		`Get "https://proxy.invalid": dial tcp: lookup proxy.invalid: no such host`: true,
+		`Get "https://proxy.invalid": net/http: TLS handshake timeout`:              true,
+		`Get "https://proxy.invalid": 404 Not Found`:                                false,
+		"invalid version: unknown revision":                                         false,
+		"go.mod:3: unknown directive":                                               false,
+		"module found, but does not contain package":                                false,
+		"": false,
+	} {
+		if got := dependencyNetworkFailure(output); got != want {
+			t.Errorf("dependencyNetworkFailure(%q) = %v, want %v", output, got, want)
+		}
+	}
+}
+
+// goModTidy returns false only when fetching dependencies failed offline.
 func goModTidy(t *testing.T, dir string) bool {
 	t.Helper()
 	cmd := exec.Command("go", "mod", "tidy")
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GOWORK=off")
 	if out, err := cmd.CombinedOutput(); err != nil {
+		if !dependencyNetworkFailure(string(out)) {
+			t.Fatalf("go mod tidy: %v\n%s", err, out)
+		}
 		t.Logf("go mod tidy could not resolve dependencies: %v\n%s", err, out)
 		return false
 	}

@@ -2125,6 +2125,11 @@ go test ./... -count=1
 go vet ./...
 ```
 
+CI runs the full suite with a disposable PostgreSQL service and fails on
+skipped scaffold tests, including unavailable generators. Locally, the database
+test remains opt-in. A generated project's `go mod tidy` failure is fatal unless
+it reports a recognized connectivity error.
+
 Test conventions:
 
 - No test opens a socket to a service. HTTP behavior is asserted with

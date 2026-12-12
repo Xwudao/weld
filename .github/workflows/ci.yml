@@ -1,0 +1,57 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+      - run: go mod verify
+      - run: go build ./...
+      - run: go vet ./...
+
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: weld_test
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d weld_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+      - name: Test generated projects and reject skipped scaffold tests
+        env:
+          PG_TEST_DSN: postgres://postgres@localhost:5432/weld_test?sslmode=disable
+        shell: bash
+        run: |
+          events="$RUNNER_TEMP/tests.jsonl"
+          go test -json -count=1 -timeout=30m ./... | tee "$events" | jq -r 'select(.Output) | .Output'
+          jq -r 'select(.Action == "skip" and .Test and (.Package | endswith("/internal/scaffold"))) | .Test' "$events" > "$RUNNER_TEMP/skips"
+          if [[ -s "$RUNNER_TEMP/skips" ]]; then
+            echo "Unexpected scaffold skips:"
+            sort -u "$RUNNER_TEMP/skips"
+            exit 1
+          fi
