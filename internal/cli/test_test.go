@@ -11,6 +11,9 @@ import (
 // fresh db project has no test database, --db=require fails, and a configured
 // test database is reported by source rather than by dsn.
 func TestTestCommandPlan(t *testing.T) {
+	// CI supplies a database for scaffold integration tests, but this test
+	// needs to exercise both the unconfigured and config.yml-only cases.
+	t.Setenv("PG_TEST_DSN", "")
 	root := t.TempDir()
 	if _, err := run(t, "new", "demo", "--module", "example.com/demo", "--dir", root); err != nil {
 		t.Fatal(err)
