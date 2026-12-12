@@ -588,7 +588,13 @@ navigation.
   byte is written, which is what makes `--dry-run` truthful.
 - **Exclusive creation.** `weld new` claims the target directory before writing
   files. If two creators race, the loser reports a conflict without removing
-  the winner's project. This does not serialize edits to existing projects.
+  the winner's project.
+- **One scaffold writer per project.** `add`, `remove`, `upgrade`, `gen`,
+  `skills`, `client add`, `http export`, `config init` and `db create` take a
+  nonblocking project lock before planning. Read-only checks and dry runs
+  don't take it. Linux, macOS and supported BSDs release the directory lock
+  on exit. Elsewhere, after a crash, remove the empty `.weld-write.lock`
+  directory only after confirming that no writer is running.
 - **Dependency resolution.** Missing requirements are installed first, in
   dependency order, as part of the same atomic plan.
 - **Conflict detection.** Refuses to clobber unmanaged files, to patch a file

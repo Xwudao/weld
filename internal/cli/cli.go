@@ -99,6 +99,19 @@ func newRootCommand() *cobra.Command {
 		newRoutesCommand(),
 		newVersionCommand(),
 	)
+	for _, cmd := range root.Commands() {
+		switch cmd.Name() {
+		case "add", "remove", "upgrade", "gen", "skills", "client":
+			guardWrites(cmd)
+		case "db", "config", "http":
+			for _, child := range cmd.Commands() {
+				switch child.Name() {
+				case "create", "init", "export":
+					guardWrites(child)
+				}
+			}
+		}
+	}
 	return root
 }
 
