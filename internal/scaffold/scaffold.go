@@ -186,9 +186,6 @@ func (r *Result) Apply() (err error) {
 	if r.GenerateSQLC || r.GenerateLoom || len(r.Verify) > 0 {
 		paths = append(paths, goModPath, goSumPath)
 	}
-	for _, operation := range r.Operations {
-		paths = append(paths, operation.Path)
-	}
 	if r.GenerateLoom {
 		paths = append(paths, filepath.Join(r.DIPackage, "loom_gen.go"))
 	}
@@ -212,17 +209,14 @@ func (r *Result) Apply() (err error) {
 		}
 		paths = append(paths, r.SQLCOutputs...)
 	}
-	snapshot, err := project.TakeSnapshot(r.Dir, paths)
+	tx, err := project.Begin(r.Dir, r.Operations, paths)
 	if err != nil {
 		return err
 	}
-	if err := project.CheckOperations(r.Dir, r.Operations); err != nil {
-		return err
-	}
+	defer func() { err = tx.Finish(err) }()
 
 	// Even the before-check runs with -mod=mod. If preflight or writing
 	// fails, only restore its actual edits, never the entire unstarted plan.
-	moduleBefore := captureModuleFileHashes(r.Dir)
 	var before []string
 	// A new project has no existing diagnostics. Running Go in its empty
 	// directory could instead discover and modify a parent module.
@@ -233,44 +227,33 @@ func (r *Result) Apply() (err error) {
 				"the project already fails `go %s` before this change; only a diagnostic this upgrade introduces is treated as a failure:\n%s",
 				strings.Join(r.Verify, " "), strings.TrimSpace(string(output))))
 		}
-	}
-	var checked []string
-	if len(r.Verify) > 0 && !r.NewDir {
 		for _, name := range []string{goModPath, goSumPath} {
-			if moduleFileChanged(r.Dir, moduleBefore, name) {
-				checked = append(checked, name)
+			if tx.Changed(name) {
+				tx.Track(name)
 			}
 		}
 	}
-	started := false
-	defer func() {
-		if err != nil && !started && len(checked) > 0 {
-			if restoreErr := snapshot.RestorePaths(r.Dir, checked); restoreErr != nil {
-				err = fmt.Errorf("%w (restoring module files also failed: %v)", err, restoreErr)
-			}
-		}
-	}()
 	if r.preflight != nil {
 		if err := r.preflight(); err != nil {
 			return err
 		}
 	}
-	if err := project.Apply(r.Dir, r.Operations); err != nil {
+	if err := tx.Write(); err != nil {
 		return err
 	}
-	started = true
+	tx.Track(paths...)
 	// sqlc runs before Loom: Loom loads the packages it wires, and those packages
 	// call the code sqlc generates. Its output is deliberately not recorded in the
 	// manifest — like `weld gen sqlc`, it belongs to the generator.
 	if r.GenerateSQLC {
 		if err := runSQLC(r.Dir); err != nil {
-			return r.rollback(snapshot, err)
+			return err
 		}
 	}
 	var generated []string
 	if r.GenerateLoom {
 		if err := loomgen.Generate(r.Dir, r.DIPackage); err != nil {
-			return r.rollback(snapshot, err)
+			return err
 		}
 		generated = append(generated, path.Join(r.DIPackage, "loom_gen.go"))
 	}
@@ -278,8 +261,8 @@ func (r *Result) Apply() (err error) {
 		output, err := goCheck(r.Dir, r.Verify)
 		if err != nil {
 			if introduced := newDiagnostics(before, output); len(introduced) > 0 {
-				return r.rollback(snapshot, fmt.Errorf("go %s: %w\n%s",
-					strings.Join(r.Verify, " "), err, strings.Join(introduced, "\n")))
+				return fmt.Errorf("go %s: %w\n%s",
+					strings.Join(r.Verify, " "), err, strings.Join(introduced, "\n"))
 			}
 			r.Notes = append(r.Notes, fmt.Sprintf(
 				"`go %s` still fails after this change, with the same diagnostics as before it, so the upgrade was kept",
@@ -295,13 +278,13 @@ func (r *Result) Apply() (err error) {
 	// absorbs the project's own edit into the baseline `weld upgrade` trusts.
 	if r.GenerateLoom || r.GenerateSQLC || len(r.Verify) > 0 {
 		for _, name := range []string{goModPath, goSumPath} {
-			if moduleFileChanged(r.Dir, moduleBefore, name) {
+			if tx.Changed(name) {
 				generated = append(generated, name)
 			}
 		}
 	}
 	if err := project.RefreshManifest(r.Dir, generated...); err != nil {
-		return r.rollback(snapshot, fmt.Errorf("refresh manifest: %w", err))
+		return fmt.Errorf("refresh manifest: %w", err)
 	}
 	for _, dir := range r.pruneDirs {
 		// Never remove a directory recursively: a new file may have appeared
@@ -313,43 +296,6 @@ func (r *Result) Apply() (err error) {
 		}
 	}
 	return nil
-}
-
-// captureModuleFileHashes records the content hash of the toolchain-owned module
-// files before an apply, so only a file this run actually rewrote is refreshed in
-// the manifest. An absent file records the empty string, which differs from any
-// real content hash.
-func captureModuleFileHashes(root string) map[string]string {
-	hashes := make(map[string]string, 2)
-	for _, name := range []string{goModPath, goSumPath} {
-		raw, err := os.ReadFile(filepath.Join(root, name))
-		if err != nil {
-			hashes[name] = ""
-			continue
-		}
-		hashes[name] = project.HashContent(raw)
-	}
-	return hashes
-}
-
-// moduleFileChanged reports whether a module file's content differs from the
-// captured hash, so a no-op generator or verify never licenses overwriting a
-// project's own module edit.
-func moduleFileChanged(root string, before map[string]string, name string) bool {
-	raw, err := os.ReadFile(filepath.Join(root, name))
-	if err != nil {
-		return before[name] != ""
-	}
-	return project.HashContent(raw) != before[name]
-}
-
-// rollback restores the snapshot after a failed apply and reports the original
-// failure, saying so when the rollback itself failed.
-func (r *Result) rollback(snapshot *project.Snapshot, failure error) error {
-	if restoreErr := snapshot.Restore(r.Dir); restoreErr != nil {
-		return fmt.Errorf("%w (rollback also failed: %v)", failure, restoreErr)
-	}
-	return fmt.Errorf("%w (changes rolled back)", failure)
 }
 
 // diagnosticLines returns the non-empty, trimmed lines of a check's output, which

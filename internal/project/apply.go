@@ -50,16 +50,6 @@ func (op Operation) check(content []byte, err error) error {
 	return nil
 }
 
-// CheckOperations rejects stale plans before any generator or write runs.
-func CheckOperations(root string, operations []Operation) error {
-	for _, op := range operations {
-		if err := op.check(os.ReadFile(filepath.Join(root, op.Path))); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // ConflictError reports a precondition that would lose or clobber user data.
 type ConflictError struct {
 	Path   string
@@ -70,72 +60,14 @@ func (e *ConflictError) Error() string {
 	return fmt.Sprintf("%s: %s", e.Path, e.Reason)
 }
 
-// Apply writes every operation, attempting a best-effort rollback on the first
-// failure. Each file's previous content is captured before it is overwritten,
-// so an error restores what was there. The rollback is best effort: it can
-// itself fail (for example on a full disk), in which case Apply returns the
-// original error and the project may still be partially updated.
-func Apply(root string, operations []Operation) (err error) {
-	if err := CheckOperations(root, operations); err != nil {
+// Apply runs a standalone file plan through the same rollback boundary as
+// scaffold plans that also run generators and verification.
+func Apply(root string, operations []Operation) error {
+	tx, err := Begin(root, operations, nil)
+	if err != nil {
 		return err
 	}
-	type backup struct {
-		existed bool
-		content []byte
-		mode    os.FileMode
-	}
-	backups := make(map[string]backup, len(operations))
-	defer func() {
-		if err == nil {
-			return
-		}
-		for path, previous := range backups {
-			absolute := filepath.Join(root, path)
-			if previous.existed {
-				_ = writeAtomicMode(absolute, previous.content, previous.mode)
-				continue
-			}
-			_ = os.Remove(absolute)
-		}
-	}()
-
-	for _, operation := range operations {
-		absolute := filepath.Join(root, operation.Path)
-		existing, readErr := os.ReadFile(absolute)
-		if err := operation.check(existing, readErr); err != nil {
-			return err
-		}
-		switch {
-		case readErr == nil:
-			if _, seen := backups[operation.Path]; !seen {
-				info, err := os.Stat(absolute)
-				if err != nil {
-					return err
-				}
-				backups[operation.Path] = backup{existed: true, content: existing, mode: info.Mode().Perm()}
-			}
-		case errors.Is(readErr, os.ErrNotExist):
-			if _, seen := backups[operation.Path]; !seen {
-				backups[operation.Path] = backup{}
-			}
-		default:
-			return readErr
-		}
-
-		if operation.Delete {
-			if err := os.Remove(absolute); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-			continue
-		}
-		if err := os.MkdirAll(filepath.Dir(absolute), 0o755); err != nil {
-			return err
-		}
-		if err := writeAtomic(absolute, operation.Content); err != nil {
-			return err
-		}
-	}
-	return nil
+	return tx.Finish(tx.Write())
 }
 
 func writeAtomic(path string, content []byte) error {
