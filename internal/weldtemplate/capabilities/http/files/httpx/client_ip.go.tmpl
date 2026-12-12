@@ -93,6 +93,46 @@ func ClientIPFrom(ctx context.Context) string {
 	return ip
 }
 
+// WithClientIPContext stores an address the caller resolved itself, for code
+// that carries a context rather than a request: a service call made on behalf
+// of a caller whose request is already gone, or a queue consumer that knows
+// which address asked. ClientIPFrom reads it like the middleware's value.
+func WithClientIPContext(ctx context.Context, ip string) context.Context {
+	return context.WithValue(ctx, clientIPKey{}, ip)
+}
+
+// IPScope returns the identity a per-client limit, statistic or abuse rule keys
+// on: the address for IPv4, or the /64 for IPv6. A single IPv6 host is one of
+// billions in its own prefix, so counting hosts lets one caller rotate through
+// addresses inside a prefix they control; the /64 is the smallest block a
+// residential connection is normally given.
+//
+// It accepts the /64 form back, so a value read from a key or a stored record
+// can be normalized again. Anything else returns "", so an unparseable value
+// cannot create a bucket of its own.
+func IPScope(value string) string {
+	value = strings.TrimSpace(value)
+	if prefix, err := netip.ParsePrefix(value); err == nil {
+		if !prefix.Addr().Is6() || prefix.Addr().Is4In6() || prefix.Bits() != 64 {
+			return ""
+		}
+		return prefix.Masked().String()
+	}
+	addr, err := netip.ParseAddr(value)
+	if err != nil || addr.Zone() != "" {
+		return ""
+	}
+	addr = addr.Unmap()
+	if addr.Is4() {
+		return addr.String()
+	}
+	prefix, err := addr.Prefix(64)
+	if err != nil {
+		return ""
+	}
+	return prefix.String()
+}
+
 // trustedPeer reports whether addr is covered by one of the trusted prefixes.
 func trustedPeer(addr netip.Addr, trusted []netip.Prefix) bool {
 	for _, prefix := range trusted {

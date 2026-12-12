@@ -1,11 +1,19 @@
 {
   "name": "http",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "kind": "add",
   "summary": "HTTP server lifecycle, the shared JSON/middleware toolkit (request id, trusted-proxy client address, user agent, client version, access log, panic recovery, response observation), a composable handler builder, a configuration-driven CORS policy and one serve command.",
   "requires": ["loom"],
   "ownsPackages": ["internal/httpx"],
   "changes": [
+    {
+      "version": "0.11.0",
+      "summary": "internal/httpx also ships IPScope (the IPv4 address or IPv6 /64 a limit, statistic or abuse rule keys on) and WithClientIPContext (hand an address to code that carries a context, not a request), the two helpers a project otherwise keeps in its own copy of the package.",
+      "actions": [
+        "if the project has its own IPScope or context-with-client-IP helper, move call sites to httpx.IPScope and httpx.WithClientIPContext and delete the copy: ClientIPFrom reads the value either way",
+        "read the client address with httpx.ClientIPFrom(r.Context()) instead of a request-based getter; httpx.PeerAddr(r) is the transport peer for code that cannot assume the middleware ran"
+      ]
+    },
     {
       "version": "0.10.0",
       "summary": "middleware now has one home per concern: the toolkit ships ClientIP, UserAgent, AppVersion and ObserveResponses, the project's middleware and its configuration-to-middleware constructors live in internal/middleware, and internal/httpserver/middleware.go only orders the chain",

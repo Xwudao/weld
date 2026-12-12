@@ -117,3 +117,46 @@ func TestClientIPStoresTheAddressAndWithClientIPOverridesIt(t *testing.T) {
 		t.Fatalf("PeerAddr of an empty request = %q, want empty", got)
 	}
 }
+
+// TestIPScopeKeepsOneClientToOneBucket proves an IPv6 caller cannot pick its own
+// bucket by changing the host bits, that an IPv4 caller keeps its own address,
+// and that the /64 form is stable when a stored value is normalized again.
+func TestIPScopeKeepsOneClientToOneBucket(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"203.0.113.9", "203.0.113.9"},
+		{" 203.0.113.9 ", "203.0.113.9"},
+		{"::ffff:203.0.113.9", "203.0.113.9"},
+		{"2001:db8:1:2:9a3f:8b1c:4d2e:7f60", "2001:db8:1:2::/64"},
+		{"2001:db8:1:2:", ""},
+		{"2001:db8:1:2::/64", "2001:db8:1:2::/64"},
+		{"2001:db8::/48", ""},
+		{"203.0.113.9/24", ""},
+		{"fe80::1%eth0", ""},
+		{"", ""},
+		{"not an address", ""},
+	} {
+		if got := IPScope(tc.in); got != tc.want {
+			t.Errorf("IPScope(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	// Two hosts in one prefix share a bucket; a host outside it does not.
+	if IPScope("2001:db8:1:2::1") != IPScope("2001:db8:1:2:ffff:ffff:ffff:ffff") {
+		t.Error("two hosts of one /64 fell into different buckets")
+	}
+	if IPScope("2001:db8:1:2::1") == IPScope("2001:db8:1:3::1") {
+		t.Error("two /64s fell into the same bucket")
+	}
+}
+
+// TestWithClientIPContextReachesCodeWithoutARequest proves a caller that carries
+// only a context can still hand an address to a service, and that it is what
+// ClientIPFrom reads there.
+func TestWithClientIPContextReachesCodeWithoutARequest(t *testing.T) {
+	ctx := WithClientIPContext(context.Background(), "203.0.113.7")
+	if got := ClientIPFrom(ctx); got != "203.0.113.7" {
+		t.Fatalf("ClientIPFrom = %q, want 203.0.113.7", got)
+	}
+	if got := ClientIPFrom(context.Background()); got != "" {
+		t.Fatalf("ClientIPFrom(empty) = %q, want empty", got)
+	}
+}
