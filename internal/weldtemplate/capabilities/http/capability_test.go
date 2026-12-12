@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Xwudao/weld/internal/semver"
 	weldtemplate "github.com/Xwudao/weld/internal/weldtemplate"
 )
 
@@ -150,12 +151,13 @@ func TestHTTPMiddlewareFilesAreDocumented(t *testing.T) {
 // and an action for every step an existing project takes by hand.
 func TestHTTPVersionShipsTheMiddlewareSplit(t *testing.T) {
 	d := readDescriptor(t)
-	if d.Version != "0.10.0" {
-		t.Fatalf("http version = %q, want 0.10.0", d.Version)
+	const splitVersion = "0.10.0"
+	if order, err := semver.Compare(d.Version, splitVersion); err != nil || order < 0 {
+		t.Fatalf("http version = %q, want at least %s", d.Version, splitVersion)
 	}
 	var found bool
 	for _, change := range d.Changes {
-		if change.Version != d.Version {
+		if change.Version != splitVersion {
 			continue
 		}
 		found = true
@@ -164,6 +166,6 @@ func TestHTTPVersionShipsTheMiddlewareSplit(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatalf("no changelog entry for %s", d.Version)
+		t.Fatalf("no changelog entry for %s", splitVersion)
 	}
 }
