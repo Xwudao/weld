@@ -2138,6 +2138,14 @@ go test ./... -count=1
 go vet ./...
 ```
 
+The standard suite runs marker-splice and merge fuzz seeds. To explore more
+inputs locally, run each target separately:
+
+```sh
+go test ./internal/project -run '^$' -fuzz '^FuzzMarkerSplice$' -fuzztime 30s
+go test ./internal/project -run '^$' -fuzz '^FuzzMergeIdentity$' -fuzztime 30s
+```
+
 CI runs the full suite with a disposable PostgreSQL service and fails on
 skipped scaffold tests, including unavailable generators. Locally, the database
 test remains opt-in. A generated project's `go mod tidy` failure is fatal unless
