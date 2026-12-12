@@ -137,6 +137,46 @@ func TestCreateWithRejectsBadInput(t *testing.T) {
 	}
 }
 
+// Interleave two plans at preflight so the second creator runs after the
+// first claims the directory but before it has written any project files.
+func TestNewDirApplyReservesTargetBeforeWriting(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	first, err := createWith(t, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := createWith(t, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var competingErr error
+	first.preflight = func() error {
+		competingErr = second.Apply()
+		return nil
+	}
+	if err := first.Apply(); err != nil {
+		t.Fatalf("first creator: %v", err)
+	}
+	var conflict *project.ConflictError
+	if !errors.As(competingErr, &conflict) {
+		t.Fatalf("competing creator: %v, want a conflict", competingErr)
+	}
+	mustLoad(t, first.Dir)
+}
+
+func TestCreateRefusesDanglingTarget(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	if err := os.Symlink("missing", filepath.Join(root, testName)); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	var conflict *project.ConflictError
+	if _, err := createWith(t, root); !errors.As(err, &conflict) {
+		t.Fatalf("plan over dangling symlink: %v, want a conflict", err)
+	}
+}
+
 // TestNewDirApplyRefusesAndCleansUp proves a new-directory plan never writes
 // into a directory that appeared after planning (and never removes it), and that
 // a failed apply removes the directory it created rather than leaving the empty

@@ -160,12 +160,16 @@ func (r *Result) Apply() (err error) {
 		return nil
 	}
 	if r.NewDir {
-		// The directory was absent when the plan was built. If it exists now it is
-		// someone else's, so nothing is written and nothing is removed.
-		if _, statErr := os.Stat(r.Dir); statErr == nil {
-			return &project.ConflictError{Path: r.Dir, Reason: "already exists"}
-		} else if !errors.Is(statErr, os.ErrNotExist) {
-			return statErr
+		// Claim the leaf atomically. A separate stat and MkdirAll would let two
+		// creators both install cleanup handlers for the same directory.
+		if err := os.MkdirAll(filepath.Dir(r.Dir), 0o755); err != nil {
+			return fmt.Errorf("create project parent: %w", err)
+		}
+		if err := os.Mkdir(r.Dir, 0o755); err != nil {
+			if errors.Is(err, os.ErrExist) {
+				return &project.ConflictError{Path: r.Dir, Reason: "already exists"}
+			}
+			return fmt.Errorf("create project directory: %w", err)
 		}
 		// A snapshot rollback restores files but leaves the directories they
 		// created; a directory this plan created is removed whole instead.
@@ -188,7 +192,9 @@ func (r *Result) Apply() (err error) {
 	// earlier keeps the baseline it recorded.
 	moduleBefore := captureModuleFileHashes(r.Dir)
 	var before []string
-	if len(r.Verify) > 0 {
+	// A new project has no existing diagnostics. Running Go in its empty
+	// directory could instead discover and modify a parent module.
+	if len(r.Verify) > 0 && !r.NewDir {
 		if output, err := goCheck(r.Dir, r.Verify); err != nil {
 			before = diagnosticLines(output)
 			r.Notes = append(r.Notes, fmt.Sprintf(
@@ -380,7 +386,7 @@ func Create(req Request) (*Result, error) {
 		return nil, errors.New("project name is required")
 	}
 	target := filepath.Join(req.Dir, req.Name)
-	if _, err := os.Stat(target); err == nil {
+	if _, err := os.Lstat(target); err == nil {
 		return nil, &project.ConflictError{Path: target, Reason: "already exists"}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err

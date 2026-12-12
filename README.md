@@ -586,6 +586,9 @@ navigation.
 
 - **Plan before write.** A plan is fully built and conflict-checked before any
   byte is written, which is what makes `--dry-run` truthful.
+- **Exclusive creation.** `weld new` claims the target directory before writing
+  files. If two creators race, the loser reports a conflict without removing
+  the winner's project. This does not serialize edits to existing projects.
 - **Dependency resolution.** Missing requirements are installed first, in
   dependency order, as part of the same atomic plan.
 - **Conflict detection.** Refuses to clobber unmanaged files, to patch a file
