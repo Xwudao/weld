@@ -2138,6 +2138,12 @@ go test ./... -count=1
 go vet ./...
 ```
 
+Run `bash scripts/test-upgrades.sh` from a full Git checkout with Bash, jq and
+Go installed to replay the v0.5.5 and v0.7.0 releases. CI builds each pinned
+release, generates an HTTP project, edits a seam and a managed file, checks
+dry-run and apply agreement, then builds and tests the upgraded project.
+A repeat upgrade must preserve pending advisories without changing any files.
+
 The standard suite runs marker-splice and merge fuzz seeds. To explore more
 inputs locally, run each target separately:
 
