@@ -2130,6 +2130,17 @@ skipped scaffold tests, including unavailable generators. Locally, the database
 test remains opt-in. A generated project's `go mod tidy` failure is fatal unless
 it reports a recognized connectivity error.
 
+CI also compares existing templates against the PR base (the previous commit
+on a push to main). Changes to payload files or rendering rules require a
+version increase; capability releases also need a matching `changes` summary.
+To compare the working tree with HEAD locally:
+
+```sh
+base=$(mktemp -d)
+git archive HEAD internal/weldtemplate | tar -x -C "$base"
+WELD_TEMPLATE_BASE="$base/internal/weldtemplate" go test ./internal/weldtemplate -run '^TestTemplateVersions$' -count=1
+```
+
 Test conventions:
 
 - No test opens a socket to a service. HTTP behavior is asserted with
