@@ -580,7 +580,7 @@ func (p *planner) upgradeCapability(capability *template.Capability, prune bool,
 				return nil, nil, err
 			}
 		} else {
-			p.planManagedOverwrite(target, capability.Name, file.Source, assessed.role, assessed.candidate)
+			p.planManagedOverwrite(target, capability.Name, file.Source, assessed.role, assessed.candidate, project.Expect(assessed.onDisk, assessed.exists))
 		}
 		planned = append(planned, target)
 	}
@@ -601,7 +601,7 @@ func (p *planner) upgradeCapability(capability *template.Capability, prune bool,
 		switch {
 		case errors.Is(err, os.ErrNotExist):
 			// Both sides agree the file is gone: drop the stale record.
-			p.planManagedDelete(entry.Path)
+			p.planManagedDelete(entry.Path, project.Expect(nil, false))
 		case err != nil:
 			return nil, nil, err
 		case project.HashContent(onDisk) != entry.SHA256:
@@ -614,7 +614,7 @@ func (p *planner) upgradeCapability(capability *template.Capability, prune bool,
 				Diff:       project.UnifiedDiff(entry.Path, onDisk, nil),
 			})
 		case prune:
-			p.planManagedDelete(entry.Path)
+			p.planManagedDelete(entry.Path, project.Expect(onDisk, true))
 			planned = append(planned, entry.Path)
 		default:
 			p.result.Notes = append(p.result.Notes, fmt.Sprintf(
@@ -1057,17 +1057,17 @@ func (p *planner) installedMigration(capability *template.Capability, file templ
 
 // planManagedOverwrite rewrites a file weld owns whose content still matches the
 // manifest, so the write cannot lose a project edit.
-func (p *planner) planManagedOverwrite(path, capability, source string, role project.Role, content []byte) {
+func (p *planner) planManagedOverwrite(path, capability, source string, role project.Role, content []byte, expected *project.Precondition) {
 	p.planned[path] = content
-	p.upsert(project.Operation{Path: path, Content: content, Overwrite: true})
+	p.upsert(project.Operation{Path: path, Content: content, Overwrite: true, Expected: expected})
 	p.manifest.SetPayloadFile(path, capability, source, role, content)
 }
 
 // planManagedDelete removes a file weld owns and drops its manifest record. The
 // caller has already established that the file is unmodified or already gone.
-func (p *planner) planManagedDelete(path string) {
+func (p *planner) planManagedDelete(path string, expected *project.Precondition) {
 	delete(p.planned, path)
-	p.upsert(project.Operation{Path: path, Delete: true, Overwrite: true})
+	p.upsert(project.Operation{Path: path, Delete: true, Overwrite: true, Expected: expected})
 	p.manifest.RemoveFile(path)
 }
 

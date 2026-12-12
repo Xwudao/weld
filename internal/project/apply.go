@@ -10,16 +10,54 @@ import (
 
 // Operation is a single planned file write or delete.
 //
-// The final content is computed when a plan is built, so applying a plan reads
-// nothing and performs no text replacement: every precondition has already been
-// checked against the on-disk project.
+// Expected pins the state used to compute the final content. A nil condition
+// retains the original create/overwrite policy for unguarded callers.
 type Operation struct {
 	Path      string
 	Content   []byte
 	Overwrite bool
+	Expected  *Precondition
 	// Delete removes Path instead of writing Content. A missing file is skipped,
 	// and the previous content is captured so a rollback restores it.
 	Delete bool
+}
+
+// Precondition describes an input, distinguishing absence from an empty file.
+type Precondition struct {
+	Exists bool
+	SHA256 string
+}
+
+// Expect records the bytes actually read by the planner, not the manifest's
+// historical baseline (a patch may legitimately preserve local changes).
+func Expect(content []byte, exists bool) *Precondition {
+	if !exists {
+		return &Precondition{}
+	}
+	return &Precondition{Exists: true, SHA256: HashContent(content)}
+}
+
+func (op Operation) check(content []byte, err error) error {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if want := op.Expected; want != nil && (want.Exists != (err == nil) || want.Exists && want.SHA256 != HashContent(content)) {
+		return &ConflictError{Path: op.Path, Reason: "file changed after planning; retry the command"}
+	}
+	if err == nil && !op.Overwrite && !op.Delete {
+		return &ConflictError{Path: op.Path, Reason: "already exists"}
+	}
+	return nil
+}
+
+// CheckOperations rejects stale plans before any generator or write runs.
+func CheckOperations(root string, operations []Operation) error {
+	for _, op := range operations {
+		if err := op.check(os.ReadFile(filepath.Join(root, op.Path))); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ConflictError reports a precondition that would lose or clobber user data.
@@ -38,6 +76,9 @@ func (e *ConflictError) Error() string {
 // itself fail (for example on a full disk), in which case Apply returns the
 // original error and the project may still be partially updated.
 func Apply(root string, operations []Operation) (err error) {
+	if err := CheckOperations(root, operations); err != nil {
+		return err
+	}
 	type backup struct {
 		existed bool
 		content []byte
@@ -61,6 +102,9 @@ func Apply(root string, operations []Operation) (err error) {
 	for _, operation := range operations {
 		absolute := filepath.Join(root, operation.Path)
 		existing, readErr := os.ReadFile(absolute)
+		if err := operation.check(existing, readErr); err != nil {
+			return err
+		}
 		switch {
 		case readErr == nil:
 			if _, seen := backups[operation.Path]; !seen {
@@ -69,9 +113,6 @@ func Apply(root string, operations []Operation) (err error) {
 					return err
 				}
 				backups[operation.Path] = backup{existed: true, content: existing, mode: info.Mode().Perm()}
-			}
-			if !operation.Overwrite && !operation.Delete {
-				return &ConflictError{Path: operation.Path, Reason: "already exists"}
 			}
 		case errors.Is(readErr, os.ErrNotExist):
 			if _, seen := backups[operation.Path]; !seen {

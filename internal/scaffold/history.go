@@ -120,10 +120,10 @@ func baselineOperation(root, file string, accepted, onDisk []byte) (project.Oper
 		if !exists {
 			return project.Operation{}, false, nil
 		}
-		return project.Operation{Path: kept, Delete: true, Overwrite: true}, true, nil
+		return project.Operation{Path: kept, Delete: true, Overwrite: true, Expected: project.Expect(existing, true)}, true, nil
 	}
 	if exists && bytes.Equal(existing, accepted) {
 		return project.Operation{}, false, nil
 	}
-	return project.Operation{Path: kept, Content: accepted, Overwrite: exists}, true, nil
+	return project.Operation{Path: kept, Content: accepted, Overwrite: exists, Expected: project.Expect(existing, exists)}, true, nil
 }

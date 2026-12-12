@@ -88,6 +88,9 @@ type Manifest struct {
 	// (a seam is never rewritten) and says so in the upgrade report. It is never
 	// serialized: the rewritten manifest is version 2.
 	LegacyBaseline bool `json:"-"`
+
+	// LoadedSHA256 pins the original bytes even after in-memory migrations.
+	LoadedSHA256 string `json:"-"`
 }
 
 // ModuleRef pins an installed business module to the template version that
@@ -227,6 +230,7 @@ func LoadOptional(dir string) (*Manifest, error) {
 			ManifestName, manifest.ManifestVersion, manifestVersion)
 	}
 	manifest.ManifestVersion = manifestVersion
+	manifest.LoadedSHA256 = HashContent(raw)
 	return manifest, nil
 }
 

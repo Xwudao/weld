@@ -185,7 +185,7 @@ func applyHTTPArtifacts(cmd *cobra.Command, dir string, files map[string][]byte,
 			if !bytes.HasPrefix(existing, []byte(httpcontract.ClientHeader+"\n")) {
 				return fmt.Errorf("refusing to delete hand-owned file %s", path)
 			}
-			operations = append(operations, project.Operation{Path: name, Delete: true})
+			operations = append(operations, project.Operation{Path: name, Delete: true, Expected: project.Expect(existing, true)})
 			continue
 		}
 		if err == nil {
@@ -199,7 +199,7 @@ func applyHTTPArtifacts(cmd *cobra.Command, dir string, files map[string][]byte,
 		} else if !os.IsNotExist(err) {
 			return err
 		}
-		operations = append(operations, project.Operation{Path: name, Content: files[name], Overwrite: err == nil})
+		operations = append(operations, project.Operation{Path: name, Content: files[name], Overwrite: err == nil, Expected: project.Expect(existing, err == nil)})
 	}
 	dryRun, _ := cmd.Flags().GetBool("dry-run")
 	if dryRun {

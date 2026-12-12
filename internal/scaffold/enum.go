@@ -321,12 +321,12 @@ func findEnum(pkg *genenum.Package, name string) (genenum.Enum, bool) {
 // a file that exists without the generated header, so a user file that happens
 // to share the name is never clobbered. An identical file plans nothing.
 func (p *planner) planGeneratedFile(target, owner string, content []byte) error {
-	existed := false
+	var expected *project.Precondition
 	if _, planned := p.planned[target]; !planned {
 		existing, err := os.ReadFile(filepath.Join(p.req.Dir, target))
 		switch {
 		case err == nil:
-			existed = true
+			expected = project.Expect(existing, true)
 			if !genenum.IsGenerated(existing) {
 				return &project.ConflictError{Path: target, Reason: "exists but is not a weld-generated enum file (missing the DO NOT EDIT header)"}
 			}
@@ -340,7 +340,7 @@ func (p *planner) planGeneratedFile(target, owner string, content []byte) error 
 		}
 	}
 	p.planned[target] = content
-	p.upsert(project.Operation{Path: target, Content: content, Overwrite: existed})
+	p.upsert(project.Operation{Path: target, Content: content, Overwrite: expected != nil, Expected: expected})
 	p.manifest.SetFile(target, owner, project.RoleGenerated, content)
 	return nil
 }
@@ -378,7 +378,7 @@ func (p *planner) pruneEnumFiles(pkg *genenum.Package) error {
 		if !genenum.IsGenerated(raw) {
 			continue
 		}
-		p.upsert(project.Operation{Path: target, Delete: true})
+		p.upsert(project.Operation{Path: target, Delete: true, Expected: project.Expect(raw, true)})
 		p.manifest.RemoveFile(target)
 	}
 	return nil

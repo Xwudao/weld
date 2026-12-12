@@ -93,7 +93,7 @@ func RemoveModule(req Request, name string, deleteSource bool) (*Result, error) 
 		if !tracked || manifest.LegacyBaseline || !entry.Baseline || entry.SHA256 != paths[file].hash {
 			changed = append(changed, file)
 		}
-		p.upsert(project.Operation{Path: file, Delete: true})
+		p.upsert(project.Operation{Path: file, Delete: true, Expected: &project.Precondition{Exists: true, SHA256: paths[file].hash}})
 	}
 	if len(changed) > 0 {
 		list := "  " + strings.Join(changed, "\n  ")

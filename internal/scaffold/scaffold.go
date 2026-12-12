@@ -190,6 +190,9 @@ func (r *Result) Apply() (err error) {
 	// the toolchain-owned module files. Capture their content before the first one:
 	// a rewrite this run caused is then refreshed, while a file the project changed
 	// earlier keeps the baseline it recorded.
+	if err := project.CheckOperations(r.Dir, r.Operations); err != nil {
+		return err
+	}
 	moduleBefore := captureModuleFileHashes(r.Dir)
 	var before []string
 	// A new project has no existing diagnostics. Running Go in its empty
@@ -491,6 +494,7 @@ func mergeOperations(earlier, later []project.Operation) []project.Operation {
 	var merged []project.Operation
 	for _, operation := range append(append([]project.Operation{}, earlier...), later...) {
 		operation.Overwrite = false
+		operation.Expected = nil // the staged base does not exist in the new directory
 		if i, ok := index[operation.Path]; ok {
 			merged[i] = operation
 			continue
@@ -544,8 +548,14 @@ func newPlanner(req Request, manifest *project.Manifest, result *Result) *planne
 // upsert records an operation, replacing an existing operation for the same path.
 func (p *planner) upsert(operation project.Operation) {
 	if i, ok := p.index[operation.Path]; ok {
+		// A second patch consumes planned bytes, not the original disk content.
+		operation.Expected = p.result.Operations[i].Expected
+		operation.Overwrite = p.result.Operations[i].Overwrite
 		p.result.Operations[i] = operation
 		return
+	}
+	if operation.Path == project.ManifestName {
+		operation.Expected = &project.Precondition{Exists: true, SHA256: p.manifest.LoadedSHA256}
 	}
 	p.index[operation.Path] = len(p.result.Operations)
 	p.result.Operations = append(p.result.Operations, operation)
@@ -628,7 +638,7 @@ func (p *planner) planMarker(path, marker, capability, owner string, role projec
 		return nil
 	}
 	p.planned[path] = updated
-	p.upsert(project.Operation{Path: path, Content: updated, Overwrite: true})
+	p.upsert(project.Operation{Path: path, Content: updated, Overwrite: true, Expected: project.Expect(original, !bootstrapped)})
 	p.manifest.SetFile(path, owner, role, updated)
 	return nil
 }
@@ -719,7 +729,7 @@ func (p *planner) applyPatch(capability *template.Capability, patch template.Pat
 		return nil
 	}
 	p.planned[patch.Path] = updated
-	p.upsert(project.Operation{Path: patch.Path, Content: updated, Overwrite: true})
+	p.upsert(project.Operation{Path: patch.Path, Content: updated, Overwrite: true, Expected: project.Expect(original, !bootstrapped)})
 	// A patch extends a file another capability ships, so it records the new
 	// content without claiming ownership: the manifest keeps the shipping
 	// capability and its declared role, and only the hash moves.
@@ -1232,9 +1242,8 @@ func reconcileDI(req Request, manifest *project.Manifest, present map[string]boo
 					}
 				}
 			}
-			_, statErr := os.Stat(filepath.Join(req.Dir, source.path))
 			planned[source.path] = source.content
-			upsert(project.Operation{Path: source.path, Content: source.content, Overwrite: statErr == nil})
+			upsert(project.Operation{Path: source.path, Content: source.content, Overwrite: current != nil, Expected: project.Expect(current, current != nil)})
 			manifest.SetFile(source.path, capability.Name, project.RoleGenerated, source.content)
 			result.GenerateLoom = true
 			result.DIPackage = capability.DI.Dir

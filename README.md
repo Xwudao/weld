@@ -597,6 +597,10 @@ navigation.
   directory only after confirming that no writer is running.
 - **Dependency resolution.** Missing requirements are installed first, in
   dependency order, as part of the same atomic plan.
+- **Stale plans.** Scaffold overwrites and deletes recheck the planned input
+  hash (or absence) before applying the plan and before each write. If the
+  file changed, rerun the command. Editors do not take the project lock, so
+  this narrows but cannot eliminate races with external writes.
 - **Conflict detection.** Refuses to clobber unmanaged files, to patch a file
   `weld` does not manage, to patch a malformed extension point, or to act on a
   non-project directory.
