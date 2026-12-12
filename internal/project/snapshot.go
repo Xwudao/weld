@@ -2,8 +2,11 @@ package project
 
 import (
 	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 )
 
 // fileState records whether a file existed and, if so, its content.
@@ -49,13 +52,24 @@ func TakeSnapshot(root string, paths []string) (*Snapshot, error) {
 // that did not exist. It is best effort: it returns the first error but attempts
 // every path.
 func (s *Snapshot) Restore(root string) error {
+	return s.RestorePaths(root, slices.Sorted(maps.Keys(s.states)))
+}
+
+// RestorePaths restores only files exposed to a failed step. Never delete
+// an unknown path: absence from the snapshot does not prove it was absent.
+func (s *Snapshot) RestorePaths(root string, paths []string) error {
 	var firstErr error
 	record := func(err error) {
 		if err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
-	for path, state := range s.states {
+	for _, path := range paths {
+		state, ok := s.states[path]
+		if !ok {
+			record(fmt.Errorf("no snapshot for %s", path))
+			continue
+		}
 		absolute := filepath.Join(root, path)
 		if !state.existed {
 			if err := os.Remove(absolute); err != nil && !errors.Is(err, os.ErrNotExist) {

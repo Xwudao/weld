@@ -181,42 +181,16 @@ func (r *Result) Apply() (err error) {
 			}
 		}()
 	}
-	// The check decides whether a failure is this plan's fault, so the diagnostics
-	// that already exist before the plan is written are collected first: a project
-	// that does not build yet stays upgradable, and only a diagnostic this plan
-	// introduces is a failure.
-	//
-	// That check and every later step run with -mod=mod, so any of them may rewrite
-	// the toolchain-owned module files. Capture their content before the first one:
-	// a rewrite this run caused is then refreshed, while a file the project changed
-	// earlier keeps the baseline it recorded.
-	if err := project.CheckOperations(r.Dir, r.Operations); err != nil {
-		return err
+	// RefreshManifest may rewrite weld.json even without a manifest operation.
+	paths := []string{project.ManifestName}
+	if r.GenerateSQLC || r.GenerateLoom || len(r.Verify) > 0 {
+		paths = append(paths, goModPath, goSumPath)
 	}
-	moduleBefore := captureModuleFileHashes(r.Dir)
-	var before []string
-	// A new project has no existing diagnostics. Running Go in its empty
-	// directory could instead discover and modify a parent module.
-	if len(r.Verify) > 0 && !r.NewDir {
-		if output, err := goCheck(r.Dir, r.Verify); err != nil {
-			before = diagnosticLines(output)
-			r.Notes = append(r.Notes, fmt.Sprintf(
-				"the project already fails `go %s` before this change; only a diagnostic this upgrade introduces is treated as a failure:\n%s",
-				strings.Join(r.Verify, " "), strings.TrimSpace(string(output))))
-		}
-	}
-
-	if r.preflight != nil {
-		if err := r.preflight(); err != nil {
-			return err
-		}
-	}
-	paths := make([]string, 0, len(r.Operations)+3)
 	for _, operation := range r.Operations {
 		paths = append(paths, operation.Path)
 	}
 	if r.GenerateLoom {
-		paths = append(paths, filepath.Join(r.DIPackage, "loom_gen.go"), goModPath, goSumPath)
+		paths = append(paths, filepath.Join(r.DIPackage, "loom_gen.go"))
 	}
 	if r.GenerateSQLC {
 		// sqlc rewrites every file in its output directory, so all of them are
@@ -237,17 +211,54 @@ func (r *Result) Apply() (err error) {
 			paths = append(paths, existing...)
 		}
 		paths = append(paths, r.SQLCOutputs...)
-		if !r.GenerateLoom {
-			paths = append(paths, goModPath, goSumPath)
-		}
 	}
 	snapshot, err := project.TakeSnapshot(r.Dir, paths)
 	if err != nil {
 		return err
 	}
+	if err := project.CheckOperations(r.Dir, r.Operations); err != nil {
+		return err
+	}
+
+	// Even the before-check runs with -mod=mod. If preflight or writing
+	// fails, only restore its actual edits, never the entire unstarted plan.
+	moduleBefore := captureModuleFileHashes(r.Dir)
+	var before []string
+	// A new project has no existing diagnostics. Running Go in its empty
+	// directory could instead discover and modify a parent module.
+	if len(r.Verify) > 0 && !r.NewDir {
+		if output, err := goCheck(r.Dir, r.Verify); err != nil {
+			before = diagnosticLines(output)
+			r.Notes = append(r.Notes, fmt.Sprintf(
+				"the project already fails `go %s` before this change; only a diagnostic this upgrade introduces is treated as a failure:\n%s",
+				strings.Join(r.Verify, " "), strings.TrimSpace(string(output))))
+		}
+	}
+	var checked []string
+	if len(r.Verify) > 0 && !r.NewDir {
+		for _, name := range []string{goModPath, goSumPath} {
+			if moduleFileChanged(r.Dir, moduleBefore, name) {
+				checked = append(checked, name)
+			}
+		}
+	}
+	started := false
+	defer func() {
+		if err != nil && !started && len(checked) > 0 {
+			if restoreErr := snapshot.RestorePaths(r.Dir, checked); restoreErr != nil {
+				err = fmt.Errorf("%w (restoring module files also failed: %v)", err, restoreErr)
+			}
+		}
+	}()
+	if r.preflight != nil {
+		if err := r.preflight(); err != nil {
+			return err
+		}
+	}
 	if err := project.Apply(r.Dir, r.Operations); err != nil {
 		return err
 	}
+	started = true
 	// sqlc runs before Loom: Loom loads the packages it wires, and those packages
 	// call the code sqlc generates. Its output is deliberately not recorded in the
 	// manifest — like `weld gen sqlc`, it belongs to the generator.
@@ -282,7 +293,7 @@ func (r *Result) Apply() (err error) {
 	// a baseline that reports the toolchain's own edit as drift. Record only a
 	// file this run actually changed, because refreshing a file weld did not write
 	// absorbs the project's own edit into the baseline `weld upgrade` trusts.
-	if r.GenerateLoom || len(r.Verify) > 0 {
+	if r.GenerateLoom || r.GenerateSQLC || len(r.Verify) > 0 {
 		for _, name := range []string{goModPath, goSumPath} {
 			if moduleFileChanged(r.Dir, moduleBefore, name) {
 				generated = append(generated, name)
