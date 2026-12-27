@@ -341,6 +341,11 @@ markers and YAML settings, ignore the generated renderer except its `.gitkeep`,
 remove the old Makefile copy into `bin/ssr`, regenerate Dockerfiles and rebuild.
 For standalone deployment explicitly select `external`.
 
+**Upgrading to inertia 0.7:** run `weld upgrade inertia`; if you customized
+`web/vite.config.ts`, merge the SSR-only `minify: true` build option, then
+rebuild. The embedded `app.js` is minified before `go:embed`; keep
+`web/dist-ssr/app.js.map` locally if you need readable SSR stack traces.
+
 **Upgrading to inertia 0.5 and http 0.12:** run `weld upgrade inertia http`
 (and `loom` if it is behind). Merge the `home` page seam so its registration
 uses `httpx.Name("home.index")`, merge `@/` alias/layout changes, regenerate
@@ -364,8 +369,10 @@ raw user data. Review the Makefile changes in the upgrade notes as well.
 
 - `make build`, `weld build`: installs web dependencies when configured, runs
   `typecheck`, `build:client`, `build:ssr` and `check:ssr-bundle`, builds the Go binary with
-  both frontend artifacts embedded. The checker atomically stages only the verified
-  `web/dist-ssr/app.js` as `internal/inertiassr/dist/app.js` before compilation.
+  both frontend artifacts embedded. The SSR build minifies `web/dist-ssr/app.js`
+  so the embedded bundle is smaller; the source map stays beside it for local
+  debugging but is not embedded. The checker atomically stages only the verified
+  minified `web/dist-ssr/app.js` as `internal/inertiassr/dist/app.js` before compilation.
   `weld build` also refreshes `web/src/routes.ts` from named page routes first
   (`make build` uses the checked-in helper; `build.web: false` requires matching
   prebuilt embed inputs or omit the renderer for CSR only). Use `weld build

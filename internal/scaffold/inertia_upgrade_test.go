@@ -132,6 +132,21 @@ func TestUpgradeInertiaViteProxyFollowsConfig(t *testing.T) {
 	}
 }
 
+func TestUpgradeInertiaMinifiesSSRBundle(t *testing.T) {
+	t.Parallel()
+	dir := create(t, t.TempDir())
+	add(t, dir, "inertia")
+	const vite = "web/vite.config.ts"
+	weldWrote(t, dir, "inertia", vite, "// older unminified SSR build\n")
+	downgrade(t, dir, "inertia", "0.6.0")
+	if err := upgrade(t, dir, []string{"inertia"}, false).Apply(); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, filepath.Join(dir, vite)); !strings.Contains(got, "env.isSsrBuild ? { minify: true }") {
+		t.Fatalf("upgraded vite config does not minify the SSR bundle:\n%s", got)
+	}
+}
+
 func TestUpgradeInertiaIsCurrent(t *testing.T) {
 	t.Parallel()
 	dir := create(t, t.TempDir())

@@ -90,7 +90,7 @@ func TestAddInertiaInstallsRuntimePagesAndFrontend(t *testing.T) {
 		}
 	}
 	vite := readFile(t, filepath.Join(dir, "web/vite.config.ts"))
-	for _, want := range []string{"WELD_DEV_BACKEND", "INERTIA_DEV_BACKEND", "devPageProxy(backendTarget)"} {
+	for _, want := range []string{"WELD_DEV_BACKEND", "INERTIA_DEV_BACKEND", "devPageProxy(backendTarget)", "env.isSsrBuild ? { minify: true }"} {
 		if !strings.Contains(vite, want) {
 			t.Errorf("vite.config.ts is missing %q:\n%s", want, vite)
 		}

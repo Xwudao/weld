@@ -20,7 +20,7 @@ import (
 )
 
 // Version is the template payload version recorded in generated projects.
-const Version = "0.19.0"
+const Version = "0.20.0"
 
 //go:embed all:capabilities all:modules all:commands all:crud all:pages
 var assets embed.FS

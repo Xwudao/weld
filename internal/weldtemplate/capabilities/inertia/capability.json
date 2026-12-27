@@ -1,7 +1,14 @@
 {
   "name": "inertia",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "changes": [
+    {
+      "version": "0.7.0",
+      "summary": "Minify the single-file Inertia SSR bundle before embedding it in the Go binary.",
+      "actions": [
+        "Merge the SSR-only minify option into web/vite.config.ts if you customized it, then rebuild to embed the smaller web/dist-ssr/app.js."
+      ]
+    },
     {
       "version": "0.6.0",
       "summary": "Vite dev proxy follows config.yml http.addr through weld dev instead of requiring a manual env override.",

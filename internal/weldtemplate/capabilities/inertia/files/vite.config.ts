@@ -81,6 +81,9 @@ export default defineConfig((env) => ({
   // breaks CommonJS dependencies, so the key is absent there.
   ...(env.command === 'build' ? { ssr: { noExternal: true } } : {}),
   build: {
+    // The embedded renderer is private to Bun on stdin; minify only the SSR
+    // bundle so go:embed bytes stay small without changing client assets.
+    ...(env.isSsrBuild ? { minify: true } : {}),
     // Only the client build needs one: Go reads inertia.html's hashed assets out
     // of internal/web/dist/.vite/manifest.json.
     manifest: !env.isSsrBuild,

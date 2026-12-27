@@ -190,8 +190,8 @@ hooks still wrap the session.
 then cross-compiles the Go binary for every configured target. It is the
 release path; `make build` stays available as the self-contained, no-weld
 fallback. `weld build --dry-run` lists the build steps and hooks without running
-them or changing artifacts. Inertia builds type-check the frontend and embed
-both the client assets and the verified SSR bundle in the Go binary. Only `weld dev` opts into Vite; standalone binaries
+them or changing artifacts. Inertia builds type-check the frontend, minify the single-file SSR
+bundle and embed both the client assets and the verified SSR bundle in the Go binary. Only `weld dev` opts into Vite; standalone binaries
 use embedded assets even with the default local configuration.
 
 `build.env` in `weld.yml` injects environment into the frontend install and

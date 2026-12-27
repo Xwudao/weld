@@ -68,6 +68,15 @@ takes the `*inertiaapp.App` and one parameter per recorded page in
 `router.Handle("/", web.Handler(httpserver.APIPrefix, inertiaApp.NotFoundHandler()))`,
 and calls each page's `Register`.
 
+## 0.7 minified SSR bundle
+
+`web/vite.config.ts` sets `build.minify` only for `env.isSsrBuild`. The
+single-file `web/dist-ssr/app.js` is therefore minified before
+`check-ssr-bundle.mjs` validates it and stages it for `go:embed`; the client
+build keeps Vite's default pipeline. The source map remains in `web/dist-ssr`
+for local debugging but is not embedded or staged. Existing projects with a
+customized `vite.config.ts` must merge the SSR-only minify option and rebuild.
+
 ## 0.6 dev proxy target
 
 `weld dev` reads `config.yml` `http.addr` (or the environment overrides) and
