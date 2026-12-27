@@ -22,7 +22,10 @@ weld dev                               # Go backend :8080 + Vite dev server :517
 `weld dev` starts two processes, not three: the Vite dev server proxies browser
 navigations and `/api` to the Go server and serves Inertia SSR itself at
 `/__inertia_ssr`, so no separate Bun process is involved. Open the URL weld
-prints for the frontend. `weld dev` stops both on exit.
+prints for the frontend. `weld dev` stops both on exit. The Vite proxy follows
+`config.yml`'s `http.addr`: `weld dev` reads it and injects `WELD_DEV_BACKEND`
+into the frontend, so changing the Go port does not leave Vite proxying the old
+one.
 
 The backend only loads Vite assets during a supervised session
 (`WELD_VITE_ORIGIN`), never because of `APP_ENV`. A standalone binary
@@ -30,9 +33,13 @@ uses embedded assets even with the default local configuration. For a custom
 port pass `--port 5199` in `dev.frontend.cmd`; Vite fails rather than silently
 switching ports. `INERTIA_DEV_ORIGIN` overrides the Vite origin in dev.
 The proxy forwards Inertia visits and form submissions as well as documents.
-It uses `HTTP_ADDR` or localhost:8080 by default; set
-`INERTIA_DEV_BACKEND=http://localhost:9000` for a custom backend in config.yml
-or a backend command with its own address flag.
+Its target precedence is `WELD_DEV_BACKEND`, `INERTIA_DEV_BACKEND`,
+`HTTP_ADDR`, `config.yml`'s `http.addr`, then `:8080`. `weld dev` sets
+`WELD_DEV_BACKEND` from `config.yml`; set `WELD_DEV_BACKEND` or
+`INERTIA_DEV_BACKEND` only for a custom `--config` path, `--addr`, a backend
+command with its own address flag, or HTTPS. If `config.yml` is in
+`dev.backend.watch` and its `http.addr` changes, `weld dev` restarts both the
+backend and frontend so the proxy target is refreshed.
 
 Requires Node.js `^20.19.0 || >=22.12.0`, pnpm 12 (or npm/yarn via
 `weld.yml`'s `dev.frontend.pm`), and a Go toolchain. Bun is optional and only

@@ -114,6 +114,24 @@ func TestUpgradeInertiaNamedRoutesPreservesPageSeam(t *testing.T) {
 	}
 }
 
+func TestUpgradeInertiaViteProxyFollowsConfig(t *testing.T) {
+	t.Parallel()
+	dir := create(t, t.TempDir())
+	add(t, dir, "inertia")
+	const vite = "web/vite.config.ts"
+	weldWrote(t, dir, "inertia", vite, "// older proxy target\n")
+	downgrade(t, dir, "inertia", "0.5.0")
+	if err := upgrade(t, dir, []string{"inertia"}, false).Apply(); err != nil {
+		t.Fatal(err)
+	}
+	got := readFile(t, filepath.Join(dir, vite))
+	for _, want := range []string{"WELD_DEV_BACKEND", "INERTIA_DEV_BACKEND"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("upgraded vite config missing %q:\n%s", want, got)
+		}
+	}
+}
+
 func TestUpgradeInertiaIsCurrent(t *testing.T) {
 	t.Parallel()
 	dir := create(t, t.TempDir())

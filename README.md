@@ -134,6 +134,15 @@ both; control commands on stdin restart or open either side
 (`rs backend|b`, `rs frontend|f`, `rs all|a`, `o [frontend|f|backend|b]`,
 `status|st`, `help|h`, `quit`).
 
+The Vite dev proxy follows `config.yml`'s `http.addr`: `weld dev` reads the file
+and injects `WELD_DEV_BACKEND` into the frontend process, so Go and Vite use the
+same port without the frontend parsing YAML. The frontend resolves the target in
+this order: `WELD_DEV_BACKEND`, `INERTIA_DEV_BACKEND`, `HTTP_ADDR`,
+`config.yml`'s `http.addr`, then `:8080`. Use `WELD_DEV_BACKEND` (or
+`INERTIA_DEV_BACKEND` for an Inertia project) when the backend uses a custom
+`--config` path, `--addr`, or HTTPS. A bare `pnpm dev` outside `weld dev` still
+honors the environment overrides, not `config.yml`.
+
 `o` (or `open`) opens the frontend by default. Configure its default target in
 `weld.yml`; `o f` / `o b` override it for one command:
 
@@ -166,13 +175,16 @@ match within one path segment; a standalone `**` matches zero or more directory
 levels (so `**/*.go` includes root-level Go files). Exclusions win over watch
 patterns. Empty or omitted `watch` disables automatic restarts. File creation,
 content changes, deletion and renames are detected by polling every 250ms;
-300ms of quiet coalesces consecutive saves into one restart. Only the backend
-restarts, including when it previously failed to start or exited; the frontend
-continues running. `.git`, `.weld` and `node_modules` directories are always
-skipped, and symlinks are not followed. Prefer narrow globs for large projects;
-exclude build outputs to avoid restart loops. Changes to these settings require
-relaunching `weld dev`. Watching does not run code generators or lifecycle hooks
-on each restart; the normal `dev.pre` / `dev.post` hooks still wrap the session.
+300ms of quiet coalesces consecutive saves into one restart. Ordinary changes
+restart only the backend, including when it previously failed to start or
+exited; the frontend continues running. When a watched `config.yml` changes the
+effective backend address, both processes restart so the Vite proxy picks up the
+new port, and `WELD_DEV_BACKEND` is updated. `.git`, `.weld` and `node_modules`
+directories are always skipped, and symlinks are not followed. Prefer narrow
+globs for large projects; exclude build outputs to avoid restart loops. Changes
+to these settings require relaunching `weld dev`. Watching does not run code
+generators or lifecycle hooks on each restart; the normal `dev.pre` / `dev.post`
+hooks still wrap the session.
 
 `weld build` builds the frontend first when `web` or `inertia` is installed and
 then cross-compiles the Go binary for every configured target. It is the

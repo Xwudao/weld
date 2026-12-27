@@ -253,6 +253,16 @@ func TestAddWebInstallsHTTPDependency(t *testing.T) {
 		}
 	}
 
+	vite := readFile(t, filepath.Join(dir, "web/vite.config.ts"))
+	for _, want := range []string{"WELD_DEV_BACKEND", "HTTP_ADDR", "'/api': backendTarget"} {
+		if !strings.Contains(vite, want) {
+			t.Errorf("vite.config.ts is missing %q:\n%s", want, vite)
+		}
+	}
+	if strings.Contains(vite, "'http://localhost:8080'") {
+		t.Error("vite.config.ts still hardcodes the backend port")
+	}
+
 	// The SPA is served through the Loom server graph, not a route file.
 	if _, err := os.Stat(filepath.Join(dir, "internal", "httpserver", "web_route.go")); !os.IsNotExist(err) {
 		t.Error("the web capability wrote the retired non-Loom route seam")

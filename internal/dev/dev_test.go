@@ -53,9 +53,13 @@ func TestInertiaDevOriginOnlyOnBackend(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dir, "web"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(dir, "config.yml"), []byte("http: {addr: ':9000'}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	cfg := &projectcfg.Config{Dev: projectcfg.DevConfig{Frontend: projectcfg.DevFrontendConfig{Cmd: "run dev --port 5199"}}}
+	lookupEnv := func(string) (string, bool) { return "", false }
 	for _, inertia := range []bool{true, false} {
-		got, err := specs(Request{Dir: dir, Config: cfg, FrontendInstalled: true, Inertia: inertia})
+		got, err := specs(Request{Dir: dir, Config: cfg, FrontendInstalled: true, Inertia: inertia, LookupEnv: lookupEnv})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -63,8 +67,11 @@ func TestInertiaDevOriginOnlyOnBackend(t *testing.T) {
 		if inertia {
 			want = []string{"WELD_VITE_ORIGIN=http://localhost:5199"}
 		}
-		if !reflect.DeepEqual(got[0].Env, want) || len(got[1].Env) != 0 {
-			t.Fatalf("unexpected process environment: %+v", got)
+		if !reflect.DeepEqual(got[0].Env, want) {
+			t.Fatalf("backend environment = %v, want %v", got[0].Env, want)
+		}
+		if wantFrontend := []string{"WELD_DEV_BACKEND=http://127.0.0.1:9000"}; !reflect.DeepEqual(got[1].Env, wantFrontend) {
+			t.Fatalf("frontend environment = %v, want %v", got[1].Env, wantFrontend)
 		}
 	}
 }
@@ -74,7 +81,7 @@ func TestSpecsFrontendRequiresInstalledCapability(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, "web"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	got, err := specs(Request{Dir: dir, FrontendInstalled: true})
+	got, err := specs(Request{Dir: dir, FrontendInstalled: true, LookupEnv: func(string) (string, bool) { return "", false }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,6 +89,9 @@ func TestSpecsFrontendRequiresInstalledCapability(t *testing.T) {
 		t.Fatalf("specs = %d, want 2", len(got))
 	}
 	frontend := got[1]
+	if want := []string{"WELD_DEV_BACKEND=http://127.0.0.1:8080"}; !reflect.DeepEqual(frontend.Env, want) {
+		t.Errorf("frontend env = %v, want %v", frontend.Env, want)
+	}
 	if frontend.Path != "pnpm" || !reflect.DeepEqual(frontend.Args, []string{"run", "dev"}) {
 		t.Errorf("frontend spec = %+v", frontend)
 	}

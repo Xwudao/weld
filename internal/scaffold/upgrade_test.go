@@ -828,6 +828,24 @@ func TestUpgradeDBAddsStartupMigrations(t *testing.T) {
 	}
 }
 
+// TestUpgradeWebProxyFollowsConfig proves the Vite proxy in an older web
+// project starts receiving weld dev's config-derived backend target.
+func TestUpgradeWebProxyFollowsConfig(t *testing.T) {
+	t.Parallel()
+	dir := create(t, t.TempDir())
+	add(t, dir, "web")
+	const vite = "web/vite.config.ts"
+	weldWrote(t, dir, "web", vite, "// older hardcoded target\n")
+	downgrade(t, dir, "web", "0.6.0")
+	if err := upgrade(t, dir, []string{"web"}, false).Apply(); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	got := readFile(t, filepath.Join(dir, vite))
+	if !strings.Contains(got, "WELD_DEV_BACKEND") || strings.Contains(got, "'http://localhost:8080'") {
+		t.Fatalf("upgraded vite config does not follow the injected backend target:\n%s", got)
+	}
+}
+
 // TestUpgradeWebAddsPrecompressedAssets proves a project scaffolded by the
 // 0.2.0 web payload gains both halves of precompressed delivery: the handler
 // that negotiates the ".gz" sidecar and the Vite plugin that writes the

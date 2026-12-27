@@ -13,10 +13,12 @@ import { ssrSingleFile } from './plugins/ssr-single-file.js'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const resolve = (p: string) => path.resolve(__dirname, p)
 
-// The Go server's default http.addr in config.yml; development proxies the API
-// and browser navigations to it so everything stays same-origin.
+// weld dev injects WELD_DEV_BACKEND from config.yml's http.addr; development
+// proxies the API and browser navigations to it so everything stays same-origin.
+// The capture values keep standalone Vite and older explicit overrides working.
 const addr = process.env.HTTP_ADDR || ':8080'
-const backendTarget = process.env.INERTIA_DEV_BACKEND ||
+const backendTarget = process.env.WELD_DEV_BACKEND ||
+  process.env.INERTIA_DEV_BACKEND ||
   'http://' + addr.replace(/^(?:0\.0\.0\.0|\[::\])?:/, 'localhost:')
 const backendProxy = { target: backendTarget, changeOrigin: true }
 

@@ -68,6 +68,16 @@ takes the `*inertiaapp.App` and one parameter per recorded page in
 `router.Handle("/", web.Handler(httpserver.APIPrefix, inertiaApp.NotFoundHandler()))`,
 and calls each page's `Register`.
 
+## 0.6 dev proxy target
+
+`weld dev` reads `config.yml` `http.addr` (or the environment overrides) and
+injects `WELD_DEV_BACKEND` into the Vite process; the frontend only reads
+environment variables and never parses YAML. `INERTIA_DEV_BACKEND` remains the
+standalone/external override and takes precedence over `HTTP_ADDR`. If a
+watched `config.yml` changes the effective target, both processes restart.
+Upgrade an older project by replacing the proxy-target block in
+`web/vite.config.ts`.
+
 ## 0.5 named routes and page CRUD
 
 `internal/httpx` adds `Name` and `Router.URL`; `inertia` names the shipped

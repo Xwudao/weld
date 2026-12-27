@@ -41,6 +41,10 @@ type Request struct {
 	FrontendInstalled bool
 	// Inertia opts the backend into Vite only for a supervised dev session.
 	Inertia bool
+	// ReadFile and LookupEnv override filesystem and environment lookups for
+	// tests. Nil uses os.ReadFile and os.LookupEnv.
+	ReadFile  func(string) ([]byte, error)
+	LookupEnv func(string) (string, bool)
 	// Stdin carries control commands. A nil Stdin reads from os.Stdin.
 	Stdin io.Reader
 	// Stdout and Stderr receive the prefixed process output.
@@ -90,6 +94,15 @@ func Run(req Request) error {
 		return err
 	}
 
+	lookupEnv := req.LookupEnv
+	if lookupEnv == nil {
+		lookupEnv = os.LookupEnv
+	}
+	readFile := req.ReadFile
+	if readFile == nil {
+		readFile = os.ReadFile
+	}
+
 	cfg := req.Config.EffectiveDev()
 	watcher, err := newFileWatcher(req.Dir, cfg.Backend.Watch, cfg.Backend.WatchExclude)
 	if err != nil {
@@ -104,6 +117,11 @@ func Run(req Request) error {
 	supervisor.openConfig = cfg.Open
 	supervisor.dir = req.Dir
 	supervisor.inertia = req.Inertia
+	supervisor.readFile = readFile
+	supervisor.lookupEnv = lookupEnv
+	if frontend, ok := supervisor.processes[frontendName]; ok {
+		supervisor.backendTarget = envValue(frontend.spec.Env, envDevBackend)
+	}
 	return supervisor.run()
 }
 
@@ -150,6 +168,17 @@ func specs(req Request) ([]spec, error) {
 	if info, statErr := os.Stat(frontendDir); statErr != nil || !info.IsDir() {
 		return nil, fmt.Errorf("frontend directory not found: %s", frontendDir)
 	}
+	lookupEnv, readFile := req.LookupEnv, req.ReadFile
+	if lookupEnv == nil {
+		lookupEnv = os.LookupEnv
+	}
+	if readFile == nil {
+		readFile = os.ReadFile
+	}
+	backendTarget, err := resolveDevBackendTarget(dir, lookupEnv, readFile)
+	if err != nil {
+		return nil, err
+	}
 	list = append(list, spec{
 		Name:  frontendName,
 		Color: colorMagenta,
@@ -157,6 +186,7 @@ func specs(req Request) ([]spec, error) {
 		Args:  frontendArgs,
 		Dir:   frontendDir,
 		URL:   inferFrontendURL(frontendArgs),
+		Env:   []string{envDevBackend + "=" + backendTarget},
 	})
 	if req.Inertia {
 		list[0].Env = []string{"WELD_VITE_ORIGIN=" + strings.TrimSuffix(list[1].URL, "/")}
@@ -207,13 +237,15 @@ type supervisor struct {
 	exits     chan exitEvent
 	commands  chan string
 
-	shuttingDown bool
-	frontendURL  string
-	watcher      *fileWatcher
-	openConfig   projectcfg.DevOpenConfig
-	dir          string
-	openBrowser  func(string) error
-	readFile     func(string) ([]byte, error)
+	shuttingDown  bool
+	frontendURL   string
+	watcher       *fileWatcher
+	openConfig    projectcfg.DevOpenConfig
+	dir           string
+	openBrowser   func(string) error
+	readFile      func(string) ([]byte, error)
+	lookupEnv     func(string) (string, bool)
+	backendTarget string
 }
 
 func newSupervisor(ctx context.Context, specs []spec, stdin io.Reader, stdout, stderr io.Writer) *supervisor {
@@ -227,6 +259,7 @@ func newSupervisor(ctx context.Context, specs []spec, stdin io.Reader, stdout, s
 	s := &supervisor{
 		openBrowser: openBrowser,
 		readFile:    os.ReadFile,
+		lookupEnv:   os.LookupEnv,
 		ctx:         ctx,
 		cancel:      cancel,
 		stdin:       stdin,
@@ -239,6 +272,7 @@ func newSupervisor(ctx context.Context, specs []spec, stdin io.Reader, stdout, s
 	}
 	if frontend, ok := processes[frontendName]; ok {
 		s.frontendURL = frontend.spec.URL
+		s.backendTarget = envValue(frontend.spec.Env, envDevBackend)
 	}
 	return s
 }
@@ -284,8 +318,17 @@ func (s *supervisor) run() error {
 				// An earlier restart may still have an exit event queued.
 				// That restart will pick up these changes without stopping twice.
 				if !s.processes[backendName].restarting {
-					s.message("watched files changed, restarting backend")
-					_ = s.restart(backendName)
+					targetChanged, targetErr := s.refreshBackendTarget()
+					if targetErr != nil {
+						s.message(targetErr.Error())
+					}
+					if targetChanged {
+						s.message("backend URL changed, restarting backend and frontend")
+						_ = s.restart("all")
+					} else {
+						s.message("watched files changed, restarting backend")
+						_ = s.restart(backendName)
+					}
 				}
 			}
 		case event := <-s.exits:
@@ -533,6 +576,31 @@ func (s *supervisor) getFrontendURL() string {
 	s.stateMu.RLock()
 	defer s.stateMu.RUnlock()
 	return s.frontendURL
+}
+
+// refreshBackendTarget re-reads the backend address after a watched change.
+// A config.yml port edit must update the Vite proxy too, so a changed target
+// restarts both processes instead of only the Go server.
+func (s *supervisor) refreshBackendTarget() (bool, error) {
+	if s.backendTarget == "" {
+		return false, nil
+	}
+	dir := s.dir
+	if dir == "" && s.watcher != nil {
+		dir = s.watcher.dir
+	}
+	target, err := resolveDevBackendTarget(dir, s.lookupEnv, s.readFile)
+	if err != nil {
+		return false, err
+	}
+	if target == s.backendTarget {
+		return false, nil
+	}
+	s.backendTarget = target
+	if frontend, ok := s.processes[frontendName]; ok {
+		frontend.spec.Env = setEnvValue(frontend.spec.Env, envDevBackend, target)
+	}
+	return true, nil
 }
 
 // expandTarget maps a control-command target to process names.

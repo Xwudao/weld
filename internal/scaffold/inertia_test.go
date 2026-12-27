@@ -89,6 +89,12 @@ func TestAddInertiaInstallsRuntimePagesAndFrontend(t *testing.T) {
 			t.Errorf("%s: missing or repeated SSR configuration", path)
 		}
 	}
+	vite := readFile(t, filepath.Join(dir, "web/vite.config.ts"))
+	for _, want := range []string{"WELD_DEV_BACKEND", "INERTIA_DEV_BACKEND", "devPageProxy(backendTarget)"} {
+		if !strings.Contains(vite, want) {
+			t.Errorf("vite.config.ts is missing %q:\n%s", want, vite)
+		}
+	}
 	// The classic SPA shell is not part of an Inertia project: Go owns the
 	// document, so index.html and main.tsx would be a second, wrong shell.
 	for _, path := range []string{"web/index.html", "web/src/main.tsx", "internal/httpserver/web_route.go"} {

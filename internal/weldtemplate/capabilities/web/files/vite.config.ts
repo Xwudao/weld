@@ -4,6 +4,12 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { compression, defineAlgorithm } from 'vite-plugin-compression2'
 
+// weld dev injects WELD_DEV_BACKEND from config.yml's http.addr; HTTP_ADDR
+// remains a fallback for standalone Vite and explicit overrides.
+const addr = process.env.HTTP_ADDR || ':8080'
+const backendTarget = process.env.WELD_DEV_BACKEND ||
+  'http://' + addr.replace(/^(?:0\.0\.0\.0|\[::\])?:/, 'localhost:')
+
 // Build output is embedded by internal/web/assets.go. emptyOutDir is off so the
 // tracked dist/.gitkeep placeholder survives a build. The compression plugin
 // writes a precompressed ".gz" and ".br" sidecar next to every compressible
@@ -33,7 +39,7 @@ export default defineConfig({
     proxy: {
       // Proxies the API mount in development; it mirrors httpserver.APIPrefix
       // (the built app is served by the Go server, so this only affects `vite dev`).
-      '/api': 'http://localhost:8080',
+      '/api': backendTarget,
     },
   },
 })

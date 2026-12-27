@@ -21,7 +21,9 @@ SSR process in development: the Vite dev server exposes /__inertia_ssr itself.
 Settings come from the optional weld.yml (dev.backend, dev.frontend) with
 defaults derived from the installed capabilities: the backend runs ` + "`go run .`" + `
 (which serves once http is installed) and the frontend runs ` + "`pnpm run dev`" + ` in
-web/. Configure dev.backend.watch globs for automatic backend restarts and
+web/. The Vite proxy follows config.yml's http.addr; WELD_DEV_BACKEND (or
+INERTIA_DEV_BACKEND) overrides it for a custom config path, --addr or HTTPS.
+Configure dev.backend.watch globs for automatic backend restarts and
 watch_exclude to ignore matching files. ** matches any directory depth.
 Ctrl-C stops both. Control commands on stdin: rs backend|b,
 rs frontend|f, rs all|a, o (open), status|st, help|h, quit.`,

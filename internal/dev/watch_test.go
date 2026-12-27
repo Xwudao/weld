@@ -137,6 +137,64 @@ func TestRunRejectsInvalidWatchBeforeStarting(t *testing.T) {
 	}
 }
 
+func TestSupervisorWatchRestartsFrontendWhenBackendTargetChanges(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh")
+	}
+	dir := t.TempDir()
+	writeWatchFile(t, dir, "config.yml", "http: {addr: ':8080'}\n")
+	w, err := newFileWatcher(dir, []string{"config.yml"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	output := make(watchOutput, 128)
+	s := newSupervisor(ctx, []spec{
+		{Name: backendName, Path: "sh", Args: []string{"-c", "exec sleep 30"}, Dir: dir},
+		{Name: frontendName, Path: "sh", Args: []string{"-c", "exec sleep 30"}, Dir: dir, Env: []string{"WELD_DEV_BACKEND=http://127.0.0.1:8080"}},
+	}, strings.NewReader(""), output, output)
+	s.watcher = w
+	s.dir = dir
+	s.lookupEnv = func(string) (string, bool) { return "", false }
+	done := make(chan error, 1)
+	go func() { done <- s.run() }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("run: %v", err)
+			}
+		case <-time.After(15 * time.Second):
+			t.Error("supervisor did not stop")
+		}
+	})
+	waitFor := func(want string) {
+		t.Helper()
+		timeout := time.After(10 * time.Second)
+		for {
+			select {
+			case line := <-output:
+				if strings.Contains(line, want) {
+					return
+				}
+			case <-timeout:
+				t.Fatalf("timed out waiting for %q", want)
+			}
+		}
+	}
+	waitFor("started frontend")
+	writeWatchFile(t, dir, "config.yml", "http: {addr: ':9090'}\n")
+	waitFor("backend URL changed")
+	waitFor("restarting backend")
+	waitFor("restarting frontend")
+	waitFor("started frontend")
+	if got := envValue(s.processes[frontendName].spec.Env, envDevBackend); got != "http://127.0.0.1:9090" {
+		t.Fatalf("frontend env after port change = %q", got)
+	}
+}
+
 type watchOutput chan string
 
 func (out watchOutput) Write(p []byte) (int, error) {

@@ -1,11 +1,18 @@
 {
   "name": "web",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "kind": "add",
   "summary": "React + TypeScript + Vite SPA frontend, served by the http capability.",
   "requires": ["http"],
   "exclusiveGroup": "frontend",
   "changes": [
+    {
+      "version": "0.7.0",
+      "summary": "Vite dev proxy follows config.yml http.addr through weld dev instead of hardcoding localhost:8080.",
+      "actions": [
+        "Update web/vite.config.ts so weld dev's WELD_DEV_BACKEND is preferred; HTTP_ADDR remains an override for standalone Vite."
+      ]
+    },
     {
       "version": "0.6.0",
       "summary": "web joins the frontend exclusive group: it cannot coexist with the inertia capability (shared frontend files, different page architecture), and adding either while the other is installed fails before any file is written."
