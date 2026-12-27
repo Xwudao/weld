@@ -69,6 +69,40 @@ func TestRenderDescribesInstalledCapabilities(t *testing.T) {
 	}
 }
 
+// TestRenderInertiaDescribesManagedSSRAndGeneratedRoutes proves an agent learns
+// how the embedded renderer is built, supervised, falls back, and how the dev
+// proxy and named page routes are refreshed, without guessing from payloads.
+func TestRenderInertiaDescribesManagedSSRAndGeneratedRoutes(t *testing.T) {
+	body, err := Render(manifest("config", "loom", "http", "inertia"), template.Load())
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	text := string(body)
+	for _, want := range []string{
+		"**inertia** v0.1.0",
+		"mutually exclusive",
+		"`weld build` minifies, verifies and embeds the single-file SSR bundle",
+		"`internal/inertiassr/dist/app.js`",
+		"`inertia.ssr.enabled`",
+		"supervise Bun on an automatic loopback port",
+		"falling back to CSR while SSR is unavailable",
+		"`mode: external`",
+		"`INERTIA_SSR_URL` forces external SSR",
+		"`web/src/routes.ts`",
+		"`weld routes generate`",
+		"`/__inertia_ssr`",
+		"`WELD_DEV_BACKEND`",
+		"the dev proxy follows the Go port",
+		"`weld add page <name> --crud`",
+		"`internal/inertiaapp/shared.go`",
+		"`internal/inertiaapp/template/app.gohtml`",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("inertia skill is missing %q:\n%s", want, text)
+		}
+	}
+}
+
 // The creation workflow must be taught before the first module exists, not
 // hidden in the list of modules that an agent might otherwise create by hand.
 func TestRenderTeachesScaffoldFirstWithoutInstalledModules(t *testing.T) {
