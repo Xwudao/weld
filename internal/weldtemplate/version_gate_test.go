@@ -2,6 +2,7 @@ package weldtemplate
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -73,6 +74,16 @@ func readRelease(tree fs.FS, name string) (release, error) {
 
 func checkRelease(base, current fs.FS, name string) error {
 	old, err := readRelease(base, name)
+	if errors.Is(err, fs.ErrNotExist) {
+		next, readErr := readRelease(current, name)
+		if readErr != nil {
+			return fmt.Errorf("read current release: %w", readErr)
+		}
+		if strings.TrimSpace(next.Version) == "" {
+			return fmt.Errorf("%s is new and has no version", name)
+		}
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("read baseline: %w", err)
 	}
@@ -99,6 +110,18 @@ func checkRelease(base, current fs.FS, name string) error {
 		return fmt.Errorf("add a changes entry with a summary for %s", next.Version)
 	}
 	return nil
+}
+
+func TestCheckReleaseAllowsANewDescriptor(t *testing.T) {
+	const name = "capability.json"
+	current := fstest.MapFS{name: {Data: []byte(`{"version":"0.1.0"}`)}, "files/a": {Data: []byte("body")}}
+	if err := checkRelease(fstest.MapFS{}, current, name); err != nil {
+		t.Fatalf("new descriptor rejected: %v", err)
+	}
+	missingVersion := fstest.MapFS{name: {Data: []byte(`{}`)}, "files/a": {Data: []byte("body")}}
+	if err := checkRelease(fstest.MapFS{}, missingVersion, name); err == nil || !strings.Contains(err.Error(), "no version") {
+		t.Fatalf("missing version error = %v", err)
+	}
 }
 
 func TestCheckRelease(t *testing.T) {

@@ -157,8 +157,11 @@ func TestSupervisorStartsAndQuits(t *testing.T) {
 		t.Skip("uses sh")
 	}
 	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "backend.sh"), []byte("echo hello-from-dev\nsleep 5\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	cfg := &projectcfg.Config{Dev: projectcfg.DevConfig{
-		Backend: projectcfg.DevBackendConfig{Cmd: "sh -c 'echo hello-from-dev; sleep 5'"},
+		Backend: projectcfg.DevBackendConfig{Cmd: "sh backend.sh"},
 	}}
 	stdinR, stdinW := io.Pipe()
 	var out strings.Builder
