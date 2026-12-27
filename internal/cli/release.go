@@ -85,9 +85,6 @@ func runRelease(cmd *cobra.Command, args []string) error {
 			if err != nil {
 				return nil, err
 			}
-			if result.SSRBundle != "" {
-				fmt.Fprintf(stdout, "note: distribute %s separately; release checksums cover Go binaries only\n", result.SSRBundle)
-			}
 			return result.Binaries, nil
 		}
 	}

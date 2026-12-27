@@ -1,0 +1,26 @@
+import { Head, Link, useForm } from '@inertiajs/react'
+import DefaultLayout from '@/layouts/DefaultLayout'
+import { __modname__ as paths } from '@/routes'
+
+export default function Form({ item }: { item?: { id: number; title: string } }) {
+  const form = useForm({ title: item?.title ?? '' })
+  const title = item ? 'Edit __ModName__' : 'Create __ModName__'
+  return (
+    <DefaultLayout>
+      <Head title={title} />
+      <main className="page">
+        <h1>{title}</h1>
+        <form onSubmit={event => {
+          event.preventDefault()
+          if (item) form.put(paths.update(item.id))
+          else form.post(paths.store())
+        }}>
+          <label>Title <input value={form.data.title} onChange={e => form.setData('title', e.target.value)} /></label>
+          {form.errors.title && <p role="alert">{form.errors.title}</p>}
+          <button disabled={form.processing}>Save</button>{' '}
+          <Link href={paths.index()}>Cancel</Link>
+        </form>
+      </main>
+    </DefaultLayout>
+  )
+}

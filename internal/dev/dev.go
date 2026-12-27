@@ -27,6 +27,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Xwudao/weld/internal/httpcontract"
 	"github.com/Xwudao/weld/internal/projectcfg"
 )
 
@@ -102,6 +103,7 @@ func Run(req Request) error {
 	supervisor.watcher = watcher
 	supervisor.openConfig = cfg.Open
 	supervisor.dir = req.Dir
+	supervisor.inertia = req.Inertia
 	return supervisor.run()
 }
 
@@ -191,6 +193,7 @@ type exitEvent struct {
 
 // supervisor owns the running processes and the control loop.
 type supervisor struct {
+	inertia  bool
 	ctx      context.Context
 	cancel   context.CancelFunc
 	stdin    io.Reader
@@ -298,6 +301,11 @@ func (s *supervisor) start(name string) error {
 	proc, ok := s.processes[name]
 	if !ok {
 		return fmt.Errorf("unknown process %q", name)
+	}
+	if name == backendName && s.inertia {
+		if _, err := httpcontract.RefreshRoutes(s.dir, false); err != nil {
+			return err
+		}
 	}
 	cmd := exec.CommandContext(s.ctx, proc.spec.Path, proc.spec.Args...)
 	cmd.Dir = proc.spec.Dir

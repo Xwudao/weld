@@ -1,0 +1,121 @@
+package inertiassr
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// runChild is the sole owner of this attempt. Never forward arbitrary JS
+// diagnostics: a failed render may include private page props.
+func (m *Manager) runChild(ctx context.Context, script []byte, ready func()) {
+	run, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var secret [32]byte
+	if _, err := rand.Read(secret[:]); err != nil {
+		return
+	}
+	key := hex.EncodeToString(secret[:])
+	cmd := exec.CommandContext(run, m.settings.Bun, "--no-env-file", "--no-install", "-")
+	cmd.Stdin = bytes.NewReader(script)
+	// Avoid forwarding database credentials, tokens and runtime preload options.
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"WELD_SSR_PARENT=" + strconv.Itoa(os.Getpid()),
+		"WELD_SSR_KEY=" + key,
+		"INERTIA_SSR_HOST=" + m.settings.Host,
+		"INERTIA_SSR_PORT=" + strconv.Itoa(m.settings.Port),
+	}
+	out := &announcement{port: make(chan int, 1)}
+	cmd.Stdout = out
+	cmd.WaitDelay = time.Second
+	if err := cmd.Start(); err != nil {
+		return
+	}
+	exited := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(exited) }()
+	defer func() { cancel(); <-exited }()
+	timer := time.NewTimer(4 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return
+	case <-exited:
+		return
+	case <-timer.C:
+		return
+	case port := <-out.port:
+		if m.settings.Port != 0 && m.settings.Port != port {
+			return
+		}
+		d := &destination{address: net.JoinHostPort(m.settings.Host, strconv.Itoa(port)), key: key}
+		if !d.healthy(run) {
+			return
+		}
+		m.active.Store(d)
+		defer m.active.Store(nil)
+		if m.logger != nil {
+			m.logger.Info("managed Inertia SSR ready")
+		}
+		ready()
+		select {
+		case <-ctx.Done():
+		case <-exited:
+		}
+	}
+}
+
+func (d *destination) healthy(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://localhost/health", nil)
+	if err != nil {
+		return false
+	}
+	res, err := d.send(req)
+	if err != nil {
+		return false
+	}
+	defer res.Body.Close()
+	_, err = io.Copy(io.Discard, io.LimitReader(res.Body, 1024))
+	return err == nil && res.StatusCode == http.StatusOK
+}
+
+// announcement accepts one bounded line, even when stdout writes split it.
+// Keep draining stdout after startup so application logs cannot block Bun.
+type announcement struct {
+	port chan int
+	line []byte
+	done bool
+}
+
+func (a *announcement) Write(p []byte) (int, error) {
+	for _, b := range p {
+		if a.done {
+			break
+		}
+		if b != '\n' {
+			if len(a.line) < 128 {
+				a.line = append(a.line, b)
+			}
+			continue
+		}
+		if v, ok := strings.CutPrefix(strings.TrimSpace(string(a.line)), "weld:ssr:ready:"); ok {
+			if port, err := strconv.ParseUint(v, 10, 16); err == nil && port != 0 {
+				a.port <- int(port)
+				a.done = true
+			}
+		}
+		a.line = a.line[:0]
+	}
+	return len(p), nil
+}

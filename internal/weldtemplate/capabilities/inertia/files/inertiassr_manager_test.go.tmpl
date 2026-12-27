@@ -1,0 +1,81 @@
+package inertiassr
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"__module__/internal/config"
+)
+
+func TestRuntimeSelection(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Inertia.SSR.Mode = "managed"
+	t.Setenv("WELD_VITE_ORIGIN", "")
+	t.Setenv("INERTIA_SSR_URL", "")
+	if New(cfg, nil).Managed() {
+		t.Fatal("disabled SSR managed")
+	}
+	cfg.Inertia.SSR.Enabled = true
+	if !New(cfg, nil).Managed() {
+		t.Fatal("missing manager")
+	}
+	t.Setenv("WELD_VITE_ORIGIN", "http://localhost:5173")
+	if New(cfg, nil).Managed() {
+		t.Fatal("dev starts Bun")
+	}
+	t.Setenv("WELD_VITE_ORIGIN", "")
+	t.Setenv("INERTIA_SSR_URL", "http://localhost:9900/render")
+	if New(cfg, nil).Managed() {
+		t.Fatal("explicit endpoint starts Bun")
+	}
+	t.Setenv("INERTIA_SSR_URL", "")
+	cfg.Inertia.SSR.Mode = "external"
+	m := New(cfg, nil)
+	if m.Managed() || m.Start(context.Background()) != nil || m.done != nil {
+		t.Fatal("external starts Bun")
+	}
+}
+
+func TestChildAnnouncement(t *testing.T) {
+	a := &announcement{port: make(chan int, 1)}
+	for _, s := range []string{"other\nweld:ssr:ready:0\nweld:ssr:ready:65536\nweld:", "ssr:ready:44001\nweld:ssr:ready:44002\n"} {
+		_, _ = io.WriteString(a, s)
+	}
+	select {
+	case port := <-a.port:
+		if port != 44001 {
+			t.Fatal(port)
+		}
+	default:
+		t.Fatal("no port")
+	}
+}
+
+func TestManagedTransportFollowsChild(t *testing.T) {
+	m := &Manager{}
+	req, _ := http.NewRequest("POST", "http://localhost/render", nil)
+	if _, err := m.RoundTrip(req); err == nil {
+		t.Fatal("sent while down")
+	}
+	for _, key := range []string{"first", "second"} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("X-Weld-SSR") != key || r.URL.Path != "/render" {
+				t.Error("wrong destination")
+			}
+		}))
+		m.active.Store(&destination{address: strings.TrimPrefix(server.URL, "http://"), key: key})
+		resp, err := m.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		server.Close()
+	}
+	if req.Header.Get("X-Weld-SSR") != "" || req.URL.Host != "localhost" {
+		t.Fatal("mutated original request")
+	}
+}

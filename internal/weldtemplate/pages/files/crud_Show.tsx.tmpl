@@ -1,0 +1,17 @@
+import { Head, Link, router } from '@inertiajs/react'
+import DefaultLayout from '@/layouts/DefaultLayout'
+import { __modname__ as paths } from '@/routes'
+
+export default function Show({ item }: { item: { id: number; title: string } }) {
+  return (
+    <DefaultLayout>
+      <Head title={item.title} />
+      <main className="page">
+        <h1>{item.title}</h1>
+        <Link href={paths.index()}>Back</Link>{' '}
+        <Link href={paths.edit(item.id)}>Edit</Link>{' '}
+        <button onClick={() => router.delete(paths.destroy(item.id))}>Delete</button>
+      </main>
+    </DefaultLayout>
+  )
+}

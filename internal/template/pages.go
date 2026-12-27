@@ -18,6 +18,7 @@ import (
 type PageTemplate struct {
 	Version string       `json:"version"`
 	Files   []ModuleFile `json:"files"`
+	CRUD    []ModuleFile `json:"crud"`
 
 	fsys fs.FS
 }
@@ -44,7 +45,7 @@ func LoadPages() (*PageTemplate, error) {
 		return nil, fmt.Errorf("page template: %w", err)
 	}
 	page.fsys = sub
-	for _, file := range page.Files {
+	for _, file := range append(page.Files, page.CRUD...) {
 		if file.Path == "" || file.Source == "" {
 			return nil, fmt.Errorf("page template: file entry needs path and source")
 		}

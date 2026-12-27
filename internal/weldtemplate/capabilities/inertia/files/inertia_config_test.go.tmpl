@@ -11,19 +11,20 @@ func TestInertiaSSRSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The typed settings are promoted only after both upgrade snippets land.
-	lookup := func(c *Config) InertiaSSR {
-		t.Helper()
-		settings, ok := any(c).(interface{ InertiaSettings() InertiaSSR })
-		if !ok {
-			t.Fatal("merge the inertia configfields and configenv upgrade snippets")
-		}
-		return settings.InertiaSettings()
-	}
-	if ssr := lookup(cfg); ssr.Endpoint() != "" || ssr.Port != 13714 || ssr.Timeout != 2*time.Second {
+	lookup := func(c *Config) InertiaSSR { return c.Inertia.SSR }
+	if ssr := lookup(cfg); ssr.Endpoint() != "" || ssr.Mode != "managed" || ssr.Port != 0 || ssr.Bun != "bun" || ssr.Timeout != 2*time.Second {
 		t.Fatal("wrong SSR defaults")
 	}
-	files := map[string]string{DefaultPath: "inertia:\n  ssr:\n    enabled: true\n    host: '::1'\n    port: 13900\n    timeout: 750ms\n"}
+	managed := map[string]string{DefaultPath: "inertia:\n  ssr:\n    enabled: true\n"}
+	cfg, err = fakeLoader(managed, nil).Load("")
+	if err != nil || !cfg.Inertia.SSR.Enabled || cfg.Inertia.SSR.Mode != "managed" || cfg.Inertia.SSR.Port != 0 || cfg.Inertia.SSR.Endpoint() != "" {
+		t.Fatal("enabled alone must select managed SSR on an automatic port")
+	}
+	cfg, err = fakeLoader(managed, map[string]string{"INERTIA_SSR_MODE": "external", "INERTIA_SSR_BUN": "custom-bun"}).Load("")
+	if err != nil || cfg.Inertia.SSR.Bun != "custom-bun" || cfg.Inertia.SSR.Endpoint() != "http://127.0.0.1:13714/render" {
+		t.Fatal("runtime override or external default failed")
+	}
+	files := map[string]string{DefaultPath: "inertia:\n  ssr:\n    enabled: true\n    mode: external\n    host: '::1'\n    port: 13900\n    timeout: 750ms\n"}
 	cfg, err = fakeLoader(files, nil).Load("")
 	if err != nil {
 		t.Fatal(err)
@@ -42,7 +43,7 @@ func TestInertiaSSRSettings(t *testing.T) {
 	if err != nil || lookup(cfg).Endpoint() != "" {
 		t.Fatal("expected CSR")
 	}
-	for _, field := range []string{"port: 0", "port: 65536", "timeout: 0s", "timeout: -2s", "host: https://sentinel"} {
+	for _, field := range []string{"mode: invalid", "host: 0.0.0.0", "port: -1", "port: 65536", "timeout: 0s", "timeout: -2s", "host: https://sentinel"} {
 		if _, err := fakeLoader(map[string]string{DefaultPath: "inertia:\n  ssr:\n    " + field + "\n"}, nil).Load(""); err == nil || strings.Contains(err.Error(), "sentinel") {
 			t.Fatalf("expected redacted error for invalid YAML settings")
 		}

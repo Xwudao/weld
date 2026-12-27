@@ -59,7 +59,7 @@ func (a *App) RenderStatus(w http.ResponseWriter, r *http.Request, status int, c
 		}
 	}
 	primary, fallback := a.manager, a.fallback
-	if config.withoutSSR {
+	if config.withoutSSR || (a.managed != nil && !a.managed.Ready()) {
 		primary, fallback = a.ssrOffManager(), nil
 	}
 

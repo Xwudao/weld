@@ -30,6 +30,7 @@ import (
 	inertia "github.com/petaki/inertia-go"
 
 	"__module__/internal/config"
+	"__module__/internal/inertiassr"
 	"__module__/internal/logging"
 	"__module__/internal/web"
 )
@@ -83,7 +84,8 @@ type Options struct {
 	// SSRURL is the SSR render endpoint. Empty falls back to INERTIA_SSR_URL; in
 	// development an empty value uses the Vite dev server's /__inertia_ssr
 	// endpoint, while production leaves SSR off (client-side rendering only).
-	SSRURL string
+	SSRURL  string
+	managed *inertiassr.Manager
 	// SSRTimeout bounds one SSR request; zero uses defaultSSRTimeout, then
 	// INERTIA_SSR_TIMEOUT.
 	SSRTimeout time.Duration
@@ -99,6 +101,7 @@ type Options struct {
 // App owns the Inertia managers of the pages in this process.
 type App struct {
 	manager *inertia.Inertia
+	managed *inertiassr.Manager
 	// fallback renders the same pages with SSR disabled. It is built only when
 	// SSR is configured: a failing SSR process degrades to the data-page document
 	// the browser hydrates, not to a 502. It also renders pages marked
@@ -112,15 +115,15 @@ type App struct {
 
 // New opts into Vite only when weld dev starts the backend. APP_ENV controls
 // application behavior, not where a built binary should load its assets.
-func New(cfg *config.Config, shared *Shared, logger logging.Logger) *App {
+func New(cfg *config.Config, shared *Shared, logger logging.Logger, ssr *inertiassr.Manager) *App {
 	vite := strings.TrimSpace(os.Getenv("WELD_VITE_ORIGIN"))
 	options := Options{Logger: logger, Dev: vite != "", DevOrigin: envOr("", "INERTIA_DEV_ORIGIN", vite)}
-	// Upgrade never overwrites project marker regions. While the config
-	// snippets are pending, retain the legacy environment-only behavior.
-	if settings, ok := any(cfg).(interface{ InertiaSettings() config.InertiaSSR }); ok && cfg != nil {
-		ssr := settings.InertiaSettings()
-		options.SSRURL = envOr("", "INERTIA_SSR_URL", ssr.Endpoint())
-		options.SSRTimeout = ssr.Timeout
+	options.SSRURL = envOr("", "INERTIA_SSR_URL", cfg.Inertia.SSR.Endpoint())
+	options.SSRTimeout = cfg.Inertia.SSR.Timeout
+	if ssr.Managed() {
+		// The transport replaces this authority with the current child.
+		options.SSRURL = "http://localhost/render"
+		options.managed = ssr
 	}
 	if shared != nil {
 		options.Shared = shared.Props
@@ -182,7 +185,12 @@ func NewApp(options Options) *App {
 		if timeout <= 0 {
 			timeout = envDuration("INERTIA_SSR_TIMEOUT", defaultSSRTimeout)
 		}
-		app.manager.EnableSsr(ssrURL, &http.Client{Timeout: timeout, Transport: validatingTransport{}})
+		transport := validatingTransport{}
+		if options.managed != nil {
+			transport.base = options.managed
+			app.managed = options.managed
+		}
+		app.manager.EnableSsr(ssrURL, &http.Client{Timeout: timeout, Transport: transport})
 		// Same documents, same props, no SSR: the manager a failed SSR render
 		// degrades to. Two separate managers mean no request ever flips a shared
 		// manager's SSR setting while another request is rendering.

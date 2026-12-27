@@ -1,11 +1,16 @@
 {
   "name": "http",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "kind": "add",
   "summary": "HTTP server lifecycle, the shared JSON/middleware toolkit (request id, trusted-proxy client address, user agent, client version, access log, panic recovery, response observation), a composable handler builder, a configuration-driven CORS policy and one serve command.",
   "requires": ["loom"],
   "ownsPackages": ["internal/httpx"],
   "changes": [
+    {
+      "version": "0.12.0",
+      "summary": "Name typed and raw routes with httpx.Name and build escaped paths with Router.URL.",
+      "actions": ["Use a distinct route name for each registration; keep httpx.Operation for API contract IDs."]
+    },
     {
       "version": "0.11.0",
       "summary": "internal/httpx also ships IPScope (the IPv4 address or IPv6 /64 a limit, statistic or abuse rule keys on) and WithClientIPContext (hand an address to code that carries a context, not a request), the two helpers a project otherwise keeps in its own copy of the package.",
@@ -28,6 +33,8 @@
     }
   ],
   "files": [
+    { "path": "internal/httpx/named.go", "source": "files/httpx/named.go.tmpl" },
+    { "path": "internal/httpx/named_test.go", "source": "files/httpx/named_test.go.tmpl" },
     { "path": "internal/httpserver/handler.go", "source": "files/handler.go.tmpl" },
     { "path": "internal/httpserver/server.go", "source": "files/server.go.tmpl" },
     { "path": "internal/httpserver/doc.go", "source": "files/doc.go.tmpl" },

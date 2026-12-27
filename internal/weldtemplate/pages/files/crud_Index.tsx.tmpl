@@ -1,0 +1,24 @@
+import { Head, Link } from '@inertiajs/react'
+import DefaultLayout from '@/layouts/DefaultLayout'
+import { __modname__ as paths } from '@/routes'
+
+interface Props {
+  title: string
+  items: { id: number; title: string }[]
+}
+
+export default function Index({ title, items }: Props) {
+  return (
+    <DefaultLayout>
+      <Head title={title} />
+      <main className="page">
+        <h1>{title}</h1>
+        <Link href={paths.create()}>Create __ModName__</Link>
+        {items.length === 0 && <p>No records yet.</p>}
+        <ul>{items.map(item => (
+          <li key={item.id}><Link href={paths.show(item.id)}>{item.title}</Link></li>
+        ))}</ul>
+      </main>
+    </DefaultLayout>
+  )
+}

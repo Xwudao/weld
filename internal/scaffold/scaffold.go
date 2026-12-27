@@ -46,6 +46,8 @@ type Request struct {
 	// Adopt registers an existing internal/modules/<name> package with `weld add
 	// module <name> --adopt` instead of generating one. It is ignored elsewhere.
 	Adopt bool
+	// PageCRUD requests a complete resource example instead of a single index.
+	PageCRUD bool
 	// History recovers the content weld once wrote for a file the manifest only
 	// records by hash, which turns an upgrade advisory into a three-way view
 	// (what weld changed, what the project changed, a merge of both). A nil

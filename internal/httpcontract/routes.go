@@ -14,6 +14,8 @@ import (
 
 // Route is one HTTP route found by reading a project's source.
 type Route struct {
+	// Name is a reverse-routing key, separate from the JSON operation ID.
+	Name string `json:"name,omitempty"`
 	// Module is the business module that registers the route, or the
 	// capability that mounts it (web).
 	Module string `json:"module"`
@@ -40,9 +42,10 @@ type RouteTable struct {
 }
 
 // ListRoutes reads every installed business module's Register function and
-// returns the routes it declares, typed and raw, with their mount prefix and
-// policies. Like Export it type-checks the source and never calls a
-// constructor, so it needs no configuration, database or network service.
+// every recorded Inertia page group's Register method, returning the routes
+// they declare, typed and raw, with their mount prefix and policies. Like
+// Export it type-checks module source and never calls a constructor, so it
+// needs no configuration, database or network service.
 //
 // It is lenient where Export is strict: a module whose Register cannot be read
 // statically is reported in Unread rather than failing the table, and DTO
@@ -60,15 +63,8 @@ func ListRoutes(ctx context.Context, dir string) (*RouteTable, error) {
 	if m.HasCapability("web") {
 		table.Routes = append(table.Routes, Route{Module: "web", Method: "GET", Path: "/", Kind: "mount"})
 	}
-	if m.HasCapability("inertia") {
-		// Inertia page routes are HTML pages registered by each page group's
-		// Register(*httpx.Router), not JSON API operations: exporting them as
-		// typed client DTOs would invent an envelope they do not use, so they are
-		// reported as unread instead of guessed.
-		table.Unread = append(table.Unread, "inertia: Inertia pages are HTML responses rendered by internal/inertiaapp, not JSON API operations; page routes are not exported")
-		for _, page := range m.Pages {
-			table.Unread = append(table.Unread, fmt.Sprintf("internal/pages/%s: page routes are registered by Register(*httpx.Router) and are not statically exported", page.Name))
-		}
+	if m.UsesInertia() {
+		table = pageRoutes(dir, m, nil, false)
 	}
 	if len(m.Modules) == 0 {
 		sort.Strings(table.Unread)
@@ -102,7 +98,7 @@ func ListRoutes(ctx context.Context, dir string) (*RouteTable, error) {
 			continue
 		}
 		for _, op := range ex.contract.Operations {
-			table.Routes = append(table.Routes, Route{Module: op.Module, Method: op.Method, Path: op.Path, Operation: op.Name, Policies: op.Policies, Kind: "typed"})
+			table.Routes = append(table.Routes, Route{Name: op.RouteName, Module: op.Module, Method: op.Method, Path: op.Path, Operation: op.Name, Policies: op.Policies, Kind: "typed"})
 		}
 		table.Routes = append(table.Routes, ex.raw...)
 		table.Unread = append(table.Unread, ex.contract.Skipped...)
@@ -123,7 +119,26 @@ func ListRoutes(ctx context.Context, dir string) (*RouteTable, error) {
 // reports false when any part is dynamic, and the caller records the call as
 // unread.
 func (r *moduleReader) rawRoute(call *ast.CallExpr, sel *ast.SelectorExpr) (Route, bool) {
-	route := Route{Module: r.pkg.Name, Kind: "raw"}
+	m, err := r.router(sel.X, 0)
+	if err != nil {
+		return Route{}, false
+	}
+	option := func(expr ast.Expr) string {
+		fn := function(r.pkg.TypesInfo, expr)
+		if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != r.ex.httpx {
+			return ""
+		}
+		return fn.Name()
+	}
+	route, ok := readRegistration(call, sel, m, r.str, option)
+	route.Module, route.Kind = r.pkg.Name, "raw"
+	return route, ok
+}
+
+// Both the type-checked module reader and the in-memory page planner use
+// exactly the same path, verb and policy rules.
+func readRegistration(call *ast.CallExpr, sel *ast.SelectorExpr, m mount, value func(ast.Expr) (string, error), option func(ast.Expr) string) (Route, bool) {
+	var route Route
 	patternIndex := 0
 	switch sel.Sel.Name {
 	case "Get", "Post", "Put", "Patch", "Delete":
@@ -132,7 +147,7 @@ func (r *moduleReader) rawRoute(call *ast.CallExpr, sel *ast.SelectorExpr) (Rout
 		if len(call.Args) < 2 {
 			return Route{}, false
 		}
-		method, err := r.str(call.Args[0])
+		method, err := value(call.Args[0])
 		if err != nil {
 			return Route{}, false
 		}
@@ -146,11 +161,7 @@ func (r *moduleReader) rawRoute(call *ast.CallExpr, sel *ast.SelectorExpr) (Rout
 	if len(call.Args) <= patternIndex+1 || call.Ellipsis.IsValid() {
 		return Route{}, false
 	}
-	m, err := r.router(sel.X, 0)
-	if err != nil {
-		return Route{}, false
-	}
-	pattern, err := r.str(call.Args[patternIndex])
+	pattern, err := value(call.Args[patternIndex])
 	if err != nil {
 		return Route{}, false
 	}
@@ -167,23 +178,31 @@ func (r *moduleReader) rawRoute(call *ast.CallExpr, sel *ast.SelectorExpr) (Rout
 		if !ok {
 			return Route{}, false
 		}
-		fn := function(r.pkg.TypesInfo, opt.Fun)
-		if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != r.ex.httpx || opt.Ellipsis.IsValid() {
+		if opt.Ellipsis.IsValid() {
 			return Route{}, false
 		}
-		switch fn.Name() {
+		switch option(opt.Fun) {
+		case "":
+			return Route{}, false
+		case "Name":
+			if len(opt.Args) != 1 || route.Name != "" {
+				return Route{}, false
+			}
+			if route.Name, err = value(opt.Args[0]); err != nil || route.Name == "" {
+				return Route{}, false
+			}
 		case "Operation":
 			if len(opt.Args) != 1 {
 				return Route{}, false
 			}
-			if route.Operation, err = r.str(opt.Args[0]); err != nil {
+			if route.Operation, err = value(opt.Args[0]); err != nil {
 				return Route{}, false
 			}
 		case "Open":
 			policies = nil
 		case "Policy":
 			for _, a := range opt.Args {
-				name, err := r.str(a)
+				name, err := value(a)
 				if err != nil {
 					return Route{}, false
 				}

@@ -100,12 +100,12 @@ func TestInertiaHomeAndBuildDryRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, step := range []string{"build.pre", "run typecheck", "run build:ssr", "go build", "bin/ssr/app.js", "build.post"} {
+	for _, step := range []string{"build.pre", "run typecheck", "run build:ssr", "embed internal/inertiassr/dist/app.js", "go build", "build.post"} {
 		if !strings.Contains(out, step) {
 			t.Fatalf("no %s in %s", step, out)
 		}
 	}
-	for _, file := range []string{"web/node_modules", "bin"} {
+	for _, file := range []string{"web/node_modules", "bin", "internal/inertiassr/dist/app.js"} {
 		if _, err := os.Stat(filepath.Join(dir, file)); !os.IsNotExist(err) {
 			t.Fatalf("dry-run wrote %s", file)
 		}

@@ -1,0 +1,41 @@
+package __modname__
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"__module__/internal/httpx"
+)
+
+func TestResourceRoutes(t *testing.T) {
+	mux := http.NewServeMux()
+	NewPage(testApp()).Register(httpx.NewRouter(mux))
+	for _, tc := range []struct {
+		method, path, body string
+		status             int
+		location, contains string
+	}{
+		{"GET", "/create", "", 200, "", "Create"},
+		{"POST", "", "{", 400, "", ""},
+		{"POST", "", "{}", 200, "", "Enter a title"},
+		{"POST", "", `{"title":"First"}`, 303, "/__modname__/1", ""},
+		{"GET", "/1", "", 200, "", "First"},
+		{"GET", "/1/edit", "", 200, "", "Edit"},
+		{"PUT", "/1", `{"title":"Second"}`, 303, "/__modname__/1", ""},
+		{"GET", "", "", 200, "", "Second"},
+		{"DELETE", "/1", "", 303, "/__modname__", ""},
+		{"GET", "/1", "", 404, "", ""},
+	} {
+		req := httptest.NewRequest(tc.method, "/__modname__"+tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Inertia", "true")
+		req.Header.Set("X-Inertia-Version", "test")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		if w.Code != tc.status || w.Header().Get("Location") != tc.location || !strings.Contains(w.Body.String(), tc.contains) {
+			t.Fatalf("%s %s: unexpected response %d", tc.method, tc.path, w.Code)
+		}
+	}
+}

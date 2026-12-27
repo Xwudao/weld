@@ -28,6 +28,7 @@ type Validator interface {
 
 // endpoint holds the resolved per-route options.
 type endpoint struct {
+	name      string
 	operation string
 	status    int
 	noContent bool
@@ -182,7 +183,7 @@ func register[Req, Resp any](
 		}
 		writeBody(w, cfg.status, "application/json; charset=utf-8", body)
 	}))))
-	r.record(method+" "+path, names, cfg.operation)
+	r.record(method+" "+path, names, cfg.operation, cfg.name)
 }
 
 // validateRequest supports both value and pointer receiver validators.

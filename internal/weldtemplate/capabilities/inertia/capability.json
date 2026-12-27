@@ -1,7 +1,24 @@
 {
   "name": "inertia",
-  "version": "0.3.0",
+  "version": "0.5.0",
   "changes": [
+    {
+      "version": "0.5.0",
+      "summary": "Named Home route, TypeScript route helpers and the @/ import alias.",
+      "actions": [
+        "Upgrade http too. Add httpx.Name(\"home.index\") to the home registration and name other page routes.",
+        "Run weld routes generate and commit web/src/routes.ts. Merge the layout and alias changes if customized."
+      ]
+    },
+    {
+      "version": "0.4.0",
+      "summary": "Embed the verified renderer in the binary and supervise Bun through the HTTP lifecycle.",
+      "actions": [
+        "Upgrade loom together with inertia. Merge the YAML, Makefile and gitignore snippets; remove the old bin/ssr copy step.",
+        "For managed SSR install Bun and set enabled: true with port: 0. For standalone services select mode: external and deploy web/dist-ssr/app.js.",
+        "Regenerate Dockerfiles and rebuild the binary to include the renderer."
+      ]
+    },
     {
       "version": "0.3.0",
       "summary": "Go and Bun share inertia.ssr in config.yml. Each SSR service binds its own host and port at runtime without rebuilding.",
@@ -27,9 +44,13 @@
   "requires": ["http"],
   "exclusiveGroup": "frontend",
   "pages": [
-    { "name": "home", "version": "0.1.1" }
+    { "name": "home", "version": "0.2.0" }
   ],
   "files": [
+    { "path": "internal/inertiassr/dist/.gitkeep", "source": "files/dist.gitkeep" },
+    { "path": "internal/inertiassr/manager.go", "source": "files/inertiassr_manager.go.tmpl" },
+    { "path": "internal/inertiassr/process.go", "source": "files/inertiassr_process.go.tmpl" },
+    { "path": "internal/inertiassr/manager_test.go", "source": "files/inertiassr_manager_test.go.tmpl" },
     { "path": "internal/config/inertia.go", "source": "files/inertia_config.go.tmpl" },
     { "path": "internal/config/inertia_test.go", "source": "files/inertia_config_test.go.tmpl" },
     { "path": "web/plugins/ssr-server.ts", "source": "files/ssr-server.ts" },

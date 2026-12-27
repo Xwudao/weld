@@ -6,8 +6,7 @@ import type { Plugin, ResolvedConfig } from 'vite'
 /**
  * What may stay in the SSR output directory: the render server plus the
  * sidecars written around it (source map, .gz, .br). Nothing else belongs there
- * at all, because the deployment copies the directory on its own and runs
- * `bun ./ssr/app.js` with no node_modules beside it.
+ * at all, because only app.js reaches the binary and Bun runs it on stdin.
  */
 const KEPT = /^app\.js(?:\.|$)/
 

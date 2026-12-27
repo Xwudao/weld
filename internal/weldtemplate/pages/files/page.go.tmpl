@@ -33,7 +33,7 @@ func NewPage(app *inertiaapp.App) *Page {
 // router.Get("/__modname__/{id}", p.Show)) and read the value with
 // r.PathValue("id") in the handler.
 func (p *Page) Register(router *httpx.Router) {
-	router.Get("/__modname__", p.Index)
+	router.Get("/__modname__", p.Index, httpx.Name("__modname__.index"))
 }
 
 // Index renders the __ModName__/Index Inertia page.

@@ -87,7 +87,7 @@ func TestWatcherChangesAndDebounce(t *testing.T) {
 	}
 	// Frontend build outputs are not backend sources: Vite writing the embedded
 	// client manifest or the Inertia SSR bundle must not restart the Go server.
-	for _, name := range []string{"internal/web/dist/assets/app.js", "internal/web/dist/.vite/manifest.json", "web/dist-ssr/app.js"} {
+	for _, name := range []string{"internal/web/dist/assets/app.js", "internal/web/dist/.vite/manifest.json", "web/dist-ssr/app.js", "internal/inertiassr/dist/app.js"} {
 		writeWatchFile(t, dir, name, "built")
 	}
 	poll(time.Second, false)

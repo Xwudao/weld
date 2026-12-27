@@ -83,7 +83,9 @@ router.Get("/download", handleDownload) // raw net/http response
 - Missing policy names, invalid policy definitions and route conflicts fail at
   registration, before the server starts.
 - `Routes()` returns an independent copy. `LogRoutes` and `PrintRoutes` show the
-  registered surface and its named policies.
+  registered surface and its named policies. `httpx.Name("widget.show")` names
+  a route for reverse URL generation (`router.URL("widget.show", id)`); names
+  are unique and independent of `httpx.Operation` JSON contract IDs.
 
 ## Errors and middleware
 

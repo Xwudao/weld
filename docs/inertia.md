@@ -13,7 +13,9 @@ weld new demo --module example.com/demo
 cd demo
 weld add inertia --with-dependencies   # installs config, loom, http, inertia
 weld add page articles                 # internal/pages/articles + web/src/pages/Articles/Index.tsx
+weld add page article --crud          # runnable in-memory resource example
 weld add module articles               # optional JSON API under /api/articles
+weld routes generate                  # typed web/src/routes.ts (also refreshed by weld build/dev)
 weld dev                               # Go backend :8080 + Vite dev server :5173
 ```
 
@@ -33,8 +35,9 @@ It uses `HTTP_ADDR` or localhost:8080 by default; set
 or a backend command with its own address flag.
 
 Requires Node.js `^20.19.0 || >=22.12.0`, pnpm 12 (or npm/yarn via
-`weld.yml`'s `dev.frontend.pm`), and a Go toolchain. Bun is only needed to run
-the production SSR bundle.
+`weld.yml`'s `dev.frontend.pm`), and a Go toolchain. Bun is optional and only
+needed when production SSR is enabled; the client build and SSR bundle are
+produced by Vite/Node.
 
 ## `web` or `inertia` — not both
 
@@ -45,7 +48,7 @@ the production SSR bundle.
 | Data | React fetches `/api/...` | Go page handler passes props; React never fetches for a page |
 | Unknown page | SPA falls back to `index.html` | Go renders Inertia `NotFound` with HTTP 404 |
 | SSR | none | optional Bun service configured in `config.yml` or via environment |
-| Build output | `internal/web/dist` | `internal/web/dist` + SSR bundle `web/dist-ssr/app.js` |
+| Build output | `internal/web/dist` | one binary embedding the client and SSR renderer |
 
 The two capabilities declare `exclusiveGroup: "frontend"`. Installing one when
 the other is already recorded — or requesting both in one command — fails
@@ -67,17 +70,20 @@ existing project, create a new project with `inertia` and move your code over.
 - `internal/web/` — the embedded asset handler (`dist/.vite/manifest.json`, entry
   `inertia.html`) that mounts on `/`, reserves `/api/` (unknown API paths stay a
   plain 404), and hands unknown browser navigations to the Inertia `NotFound` page.
+- `internal/inertiassr/` — the embedded SSR bundle input and managed Bun
+  lifecycle.
 - `internal/pages/home/` — the shipped home page group, mounted at `/` and
   rendered as `Home/Index`; it is recorded in `weld.json` like any added page.
 - `web/` — `app.tsx` (resolves pages with `import.meta.glob`), `DefaultLayout.tsx`,
   `pages/Home/Index.tsx`, `pages/NotFound.tsx`, `pages/Error.tsx`, `vite.config.ts`,
-  SSR/dev plugins and `check-ssr-bundle.mjs`.
+  SSR/dev plugins, `check-ssr-bundle.mjs`, the `@/` alias and the generated
+  `src/routes.ts` helper. `@/` maps to `web/src/`.
 - Snippets — a `Makefile` web region, `.gitignore` entries (client dist, SSR
   dist, node_modules) and the `github.com/petaki/inertia-go` require in `go.mod`.
 
-The regenerated Loom graph provides `inertiaapp.NewShared` and `inertiaapp.New`,
-mounts `web.Handler(httpserver.APIPrefix, inertiaApp.NotFoundHandler())`, and
-registers every page group by calling its `Register(*httpx.Router)`.
+The regenerated Loom graph provides `inertiassr.New`, `inertiaapp.NewShared` and
+`inertiaapp.New`, mounts `web.Handler(httpserver.APIPrefix, inertiaApp.NotFoundHandler())`,
+and registers every page group by calling its `Register(*httpx.Router)`.
 
 ## Pages
 
@@ -92,13 +98,59 @@ web/src/pages/<Title>/Index.tsx       React component rendered as <Title>/Index
 
 The page is mounted at `/<name>` and rendered as `<Title>/Index`
 (`articles` → `Articles/Index` → `web/src/pages/Articles/Index.tsx`). Names must
-be lower-case Go package names (`^[a-z][a-z0-9]*$`, not a Go keyword, not `api`
-or `assets`). Page files are written once under `page:<name>` with the seam
-role: a later add or upgrade never rewrites them.
+be lower-case Go package names (`^[a-z][a-z0-9]*$`, not a Go keyword, not `api`,
+`assets` or `route`). Page files are written once under `page:<name>` with the
+seam role: a later add or upgrade never rewrites them.
+
+```sh
+# A resource starter with list, create, show, edit, update and delete routes.
+# Records are temporary and process-local; replace them with an injected service
+# and add authorization before real use. The route file also needs your normal
+# CSRF protection for state-changing forms.
+weld add page article --crud
+```
+
+`--crud` writes `Index`, `Create`, `Edit`, `Show` and `Form` React pages,
+named Go routes and an `httptest` resource test. It cannot overwrite an
+existing page or be combined with `--adopt`. The generated handlers intentionally
+use the same Page → Service direction later; the in-memory store is a starter,
+not a database integration.
 
 More routes in one page group: add a handler method in the same package and a
-`router.Get("/articles/{id}", p.Show)` line in `Register`; read the parameter
-with `r.PathValue("id")`.
+`router.Get("/articles/{id}", p.Show, httpx.Name("article.show"))` line in
+`Register`; read the parameter with `r.PathValue("id")`. Route names are
+unique, independent of `httpx.Operation` (which belongs to JSON API contract
+clients), and use the same path/policy resolution as `weld routes`.
+
+### Named routes and the TypeScript helper
+
+`httpx.Name("article.show")` records a reverse-routing key on any typed
+endpoint or raw `Router` registration; `httpx.Router.URL` builds the escaped
+relative path in Go:
+
+```go
+path, err := router.URL("article.show", id) // "/article/42"
+```
+
+`weld routes generate` reads named page routes and writes `web/src/routes.ts`
+(also run automatically by `weld build`, `weld dev`, `weld deploy` and
+`weld release`). Commit the generated file; `weld routes generate --check`
+fails when it is missing or stale. The file is protected from local edits:
+weld refuses to overwrite an edited or hand-written file.
+
+```tsx
+import { Link } from '@inertiajs/react'
+import { article, home, route } from '@/routes'
+
+<Link href={home.index()}>Home</Link>
+<Link href={article.show(id)}>Details</Link>
+<Link href={route('article.show', id)}>Details</Link>
+```
+
+Every group name is a typed export and every path helper checks its arguments.
+Values are path-segment escaped; a final `{path...}` rest wildcard may contain
+slashes. The file contains only named routes and generated code headers, so do
+not hand-edit it; run `weld routes generate` after changing Go registrations.
 
 Register an existing hand-written package instead:
 
@@ -204,60 +256,64 @@ should use its own CSRF protection and the existing middleware/policy chain.
 
 ## SSR
 
-SSR is optional. Go never installs or starts Bun. For a standalone binary the
-default is client-side rendering. To enable SSR, edit the existing block in
-`config.yml` (not `weld.yml`):
+A standalone binary serves CSR by default. For server rendering, install Bun
+on the target host (tested with Bun 1.4.2), then edit the existing block in
+`config.yml`, **not** `weld.yml`:
 
 ```yaml
 inertia:
   ssr:
     enabled: true
-    host: "127.0.0.1"
-    port: 13714
-    timeout: 2s
 ```
 
-After `weld build`, run these in separate terminals from the project directory:
+Run `weld build` and launch just `./bin/demo` from the project root or pass
+`--config /path/to/config.yml`. You do not need a JS file or node_modules on
+the host. The binary contains the renderer, not the Bun runtime. Changing
+settings requires restarting the Go service, not rebuilding.
 
-```sh
-bun bin/ssr/app.js
-./bin/demo
-```
+### Managed mode (default)
 
-Both processes read `./config.yml` **relative to their working directory**.
-If started from `bin/`, use `bun ssr/app.js --config ../config.yml` and
-`./demo --config ../config.yml`, or provide a local `bin/config.yml`.
-Bun needs YAML support (`Bun.YAML.parse`) when reading a file. A missing
-implicit file lets the self-contained bundle run with environment/defaults;
-an unreadable or missing explicit file fails startup. Go still requires its
-usual configuration. Restart both after edits; no rebuild is needed.
+The HTTP graph runs the embedded bundle through `bun --no-env-file --no-install -`
+on stdin, without extracting files. No child starts during graph construction,
+CLI commands that do not start HTTP, or `weld dev` (which uses Vite's renderer).
+The child receives a minimal environment, not application secrets. Pass page
+data as props; do not rely on Go's environment in your React code.
 
-Use separate HTTP and SSR ports for every project. For example:
+| Setting under `inertia.ssr` | Default | Environment override |
+| --- | --- | --- |
+| enabled | false | INERTIA_SSR_ENABLED |
+| mode | managed | INERTIA_SSR_MODE |
+| bun | bun (resolved via PATH; may be an absolute path) | INERTIA_SSR_BUN |
+| host | 127.0.0.1 | INERTIA_SSR_HOST |
+| port | 0 (automatic; 13714 for external) | INERTIA_SSR_PORT |
+| timeout | 2s per render | INERTIA_SSR_TIMEOUT |
 
-| Project | http.addr | inertia.ssr.port | Go sends page objects to |
-| --- | --- | --- | --- |
-| A | :8080 | 13714 | http://127.0.0.1:13714/render |
-| B | :8081 | 13715 | http://127.0.0.1:13715/render |
+Bun binds directly to an OS-assigned loopback port and reports it to Go.
+This avoids port conflicts across projects; only the public HTTP ports need
+to differ. Managed listeners require a loopback address and a per-child
+credential. After a health check, Go logs `managed Inertia SSR ready`.
+A missing bundle, missing Bun or failed startup leaves the app usable in CSR.
+Failed child launches and crashes retry after 1, 2, 4, 8, 16, then 30 seconds.
+After a healthy restart SSR resumes automatically. Shutdown drains HTTP before
+stopping Bun. The child also checks its parent once a second for abrupt exits.
 
-The two bundles contain different pages; do not share one renderer. Keep
-`/render`, `/health` and `/shutdown` private. In a separate trust domain,
-give Bun a minimal file with just the SSR host/port rather than exposing
-application credentials. Go sends page props only to the configured renderer.
+### External mode
 
-Runtime overrides take precedence over YAML, then defaults:
+To manage Bun independently, set `mode: external` with `enabled: true`, a
+private `host` and a fixed `port`. Deploy the matching `web/dist-ssr/app.js`
+and run `bun web/dist-ssr/app.js` independently. It reads host and port from
+`./config.yml` or `--config path` at startup. A missing implicit file uses
+defaults. Supply a minimal file to avoid sharing unrelated app credentials.
+Both processes honor the host and port overrides. Use one private port per
+project and do not publicly expose the standalone service, including its
+`/shutdown` endpoint.
 
-- `INERTIA_SSR_HOST`, `INERTIA_SSR_PORT`: both processes. Default
-  `127.0.0.1:13714`. Use an unbracketed IPv6 host. Wildcard bind addresses
-  map to loopback for Go. Set the same overrides on both processes.
-- `INERTIA_SSR_ENABLED`, `INERTIA_SSR_TIMEOUT`: Go only (false and 2s by
-  default). The flag controls requests, not the separately started Bun process.
-- A nonempty `INERTIA_SSR_URL` takes precedence over the enable flag and the
-  derived Go endpoint for backwards compatibility and remote renderers. It does
-  not change the Bun listener. Unset it to use YAML or turn SSR off.
-- `weld dev` uses Vite's built-in renderer instead, regardless of the production
-  endpoint. It does not bind a Bun port.
+A nonempty `INERTIA_SSR_URL` forces external SSR even if disabled in YAML.
+It overrides the Go destination, not the Bun listener. For separate containers,
+set it to e.g. `http://ssr:13714/render` in Go. Unset it for managed mode.
+`weld dev` always uses Vite instead.
 
-Failure behaviour:
+### Failure behaviour
 
 - SSR unreachable, non-2xx (redirects are never followed), invalid JSON,
   blank body, wrong shape or larger than 8 MB:
@@ -273,14 +329,18 @@ derived from the client manifest), `INERTIA_APP_URL` (absolute origin for
 
 ## Build, Docker, deploy, upgrade
 
-**Upgrading to inertia 0.3:** run `weld upgrade inertia`, review the marker
-advisories and merge both `configfields` and `configenv` into
-`internal/config/config.go`. Add the supplied SSR block to `config.yml` and
-`config.example.yml`. Until the Go markers are merged, the older environment-only
-configuration remains in effect. Resolve the advisories after checking the
-changes. Build and distribute both artifacts once to get the runtime wrapper.
-For an existing Dockerfile set `ENV INERTIA_SSR_HOST=0.0.0.0` in the private
-Bun runtime stage; a build-stage value alone no longer sets the bind address.
+**Managed SSR:** upgrade inertia and loom together. Merge the configuration
+markers and YAML settings, ignore the generated renderer except its `.gitkeep`,
+remove the old Makefile copy into `bin/ssr`, regenerate Dockerfiles and rebuild.
+For standalone deployment explicitly select `external`.
+
+**Upgrading to inertia 0.5 and http 0.12:** run `weld upgrade inertia http`
+(and `loom` if it is behind). Merge the `home` page seam so its registration
+uses `httpx.Name("home.index")`, merge `@/` alias/layout changes, regenerate
+`web/src/routes.ts` with `weld routes generate`, and add names to your own page
+routes. The generated route helpers are refreshed by `weld build` and
+`weld dev`; the route table now lists page routes instead of marking them
+unread.
 
 **Upgrading from inertia 0.1:** merge the seam diff for
 `internal/inertiaapp/template/app.gohtml` before deploying. In the non-SSR
@@ -297,12 +357,12 @@ raw user data. Review the Makefile changes in the upgrade notes as well.
 
 - `make build`, `weld build`: installs web dependencies when configured, runs
   `typecheck`, `build:client`, `build:ssr` and `check:ssr-bundle`, builds the Go binary with
-  the client build embedded, and copies `web/dist-ssr/app.js` to
-  `<output>/ssr/app.js` (`bin/ssr/app.js` by default). Vite cleans obsolete client assets.
-  `weld build` replaces the bundle atomically only after Go builds succeed;
-  never deploy artifacts from a failed build. With `build.web: false` you
-  must provide a matching prebuilt bundle or remove the source bundle for
-  CSR only. Use `weld build --dry-run` to inspect the steps without writes.
+  both frontend artifacts embedded. The checker atomically stages only the verified
+  `web/dist-ssr/app.js` as `internal/inertiassr/dist/app.js` before compilation.
+  `weld build` also refreshes `web/src/routes.ts` from named page routes first
+  (`make build` uses the checked-in helper; `build.web: false` requires matching
+  prebuilt embed inputs or omit the renderer for CSR only). Use `weld build
+  --dry-run` to inspect the steps without writes.
 - `weld doctor` checks the Inertia files, recorded page packages, unregistered
   page packages under `internal/pages`, the built client manifest, the SSR
   bundle, and (only when SSR points at a loopback host) whether
@@ -310,17 +370,16 @@ raw user data. Review the Makefile changes in the upgrade notes as well.
 - `weld docker init` writes a Dockerfile whose web stage builds the client and
   SSR bundle and declares an optional `ssr` stage (`docker build --target ssr`,
   `oven/bun`), with `INERTIA_SSR_HOST=0.0.0.0` inside the image only. The default
-  final image stays the Go binary; put both containers on an internal network
-  and set `INERTIA_SSR_URL=http://<ssr container>:13714/render` on the app.
-- `weld deploy` uploads and `weld release` checksums the Go binary; the SSR bundle in
-  `<output>/ssr/app.js` is not part of the binary, so deploy it separately if
-  you want SSR in production (both commands print a reminder).
+  final image runs Go as a non-root user and includes Bun for managed mode.
+  For standalone SSR use a private Docker network and set the Go endpoint above.
+- `weld deploy` uploads and `weld release` checksums the Go binary including
+  both bundles. Only external deployments need to distribute JS separately.
 - `weld upgrade` moves the `inertia` payload forward without touching seams
   (`shared.go`, the root template, `app.tsx`, layouts, page groups) and reports
   edited payload files as advisories to fold in. Upgrading an existing `web`
   project moves `web` forward as an SPA and never converts it to Inertia.
-- `weld routes` / `weld http export` never export page routes as JSON API
-  operations; the route table lists them as unread instead.
+- `weld routes` lists Inertia page routes alongside module routes; `weld http
+  export` still exports only typed JSON API operations and never page routes.
 
 ## Troubleshooting
 

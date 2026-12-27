@@ -1,5 +1,15 @@
 {
-  "version": "0.1.1",
+  "version": "0.2.0",
+  "crud": [
+    { "path": "internal/pages/__modname__/page.go", "source": "files/crud_page.go.tmpl" },
+    { "path": "internal/pages/__modname__/page_test.go", "source": "files/page_test.go.tmpl" },
+    { "path": "internal/pages/__modname__/crud_test.go", "source": "files/crud_test.go.tmpl" },
+    { "path": "web/src/pages/__ModName__/Index.tsx", "source": "files/crud_Index.tsx.tmpl" },
+    { "path": "web/src/pages/__ModName__/Show.tsx", "source": "files/crud_Show.tsx.tmpl" },
+    { "path": "web/src/pages/__ModName__/Edit.tsx", "source": "files/crud_Edit.tsx.tmpl" },
+    { "path": "web/src/pages/__ModName__/Create.tsx", "source": "files/crud_Create.tsx.tmpl" },
+    { "path": "web/src/pages/__ModName__/Form.tsx", "source": "files/crud_Form.tsx.tmpl" }
+  ],
   "files": [
     { "path": "internal/pages/__modname__/page.go", "source": "files/page.go.tmpl" },
     { "path": "internal/pages/__modname__/page_test.go", "source": "files/page_test.go.tmpl" },

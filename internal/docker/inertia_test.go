@@ -30,7 +30,8 @@ func TestFilesWithFrontendInertia(t *testing.T) {
 		"COPY --from=web /src/web/dist-ssr/app.js ./ssr/app.js",
 		"EXPOSE 13714",
 		`ENTRYPOINT ["bun", "ssr/app.js"]`,
-		"FROM gcr.io/distroless/static-debian12:nonroot",
+		"FROM oven/bun:1-slim\nUSER bun",
+		"COPY --from=web /src/internal/inertiassr/dist/app.js ./internal/inertiassr/dist/app.js",
 		`ENTRYPOINT ["/app/app"]`,
 	} {
 		if !strings.Contains(df, want) {

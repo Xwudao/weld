@@ -12,6 +12,7 @@ import (
 // fixtureRouteHTTPX extends the export fixture's toolkit with the raw router
 // methods a route table reads.
 const fixtureRouteHTTPX = fixtureHTTPX + `
+func Name(string) Option{return nil}
 func (r *Router) Post(string,http.HandlerFunc,...Option){}
 func (r *Router) Raw(string,string,http.HandlerFunc,...Option){}
 func (r *Router) Handle(string,http.Handler,...Option){}
@@ -35,9 +36,9 @@ func handleList(Service) hx.Handler[struct{},[]Out] { return func(context.Contex
 var dynamic = func() string { return "/dyn" }
 func Register(router *hx.Router, service Service) {
  admin := router.Group("/admin").Require("admin")
- hx.Get(router, "", handleList(service), hx.Operation("widget_list"))
+ hx.Get(router, "", handleList(service), hx.Operation("widget_list"), hx.Name("widget.index"))
  hx.Get(admin, "/stats", func(context.Context,struct{})(Out,error){return Out{},nil})
- router.Get("/health", func(http.ResponseWriter,*http.Request){}, hx.Open())
+ router.Get("/health", func(http.ResponseWriter,*http.Request){}, hx.Open(), hx.Name("widget.health"))
  admin.Post("/reindex", func(http.ResponseWriter,*http.Request){}, hx.Policy("ops"))
  router.Raw(http.MethodOptions, "/raw", func(http.ResponseWriter,*http.Request){})
  router.Handle("PUT /blob/{id}", http.NotFoundHandler())
@@ -74,6 +75,9 @@ func TestListRoutesReadsTypedAndRawRoutesWithoutExecuting(t *testing.T) {
 	}
 	var got []string
 	for _, route := range table.Routes {
+		if route.Operation == "widget_list" && route.Name != "widget.index" || route.Path == "/api/items/health" && route.Name != "widget.health" {
+			t.Errorf("missing name: %+v", route)
+		}
 		got = append(got, strings.Join([]string{route.Method, route.Path, route.Kind, route.Operation, strings.Join(route.Policies, "+")}, " "))
 	}
 	want := []string{

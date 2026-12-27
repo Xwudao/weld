@@ -20,7 +20,7 @@ func newAddCommand() *cobra.Command {
 		Long:  addHelp(),
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) < 1 {
-				return fmt.Errorf("usage: %s add <capability> [capability...] [--with-dependencies] [--dir dir] [--dry-run]\n       %s add seeder <name> [--with-dependencies] [--dir dir] [--dry-run]\n       %s add middleware <name> [--with-dependencies] [--dir dir] [--dry-run]\n       %s add listener <name> [--with-dependencies] [--dir dir] [--dry-run]\n       %s add job <name> [--schedule spec] [--with-dependencies] [--dir dir] [--dry-run]\n       %s add module <name> [--command] [--adopt] [--with-dependencies] [--dir dir] [--dry-run]\n       %s add page <name> [--adopt] [--with-dependencies] [--dir dir] [--dry-run]\n       %s add command <name> [--with-dependencies] [--dir dir] [--dry-run]\n       %s add enum <name> <value> [value...] [--dir dir] [--dry-run]", progName, progName, progName, progName, progName, progName, progName, progName, progName)
+				return fmt.Errorf("usage: %s add <capability> [capability...] [--with-dependencies] [--dir dir] [--dry-run]\n       %s add seeder <name> [--with-dependencies] [--dir dir] [--dry-run]\n       %s add middleware <name> [--with-dependencies] [--dir dir] [--dry-run]\n       %s add listener <name> [--with-dependencies] [--dir dir] [--dry-run]\n       %s add job <name> [--schedule spec] [--with-dependencies] [--dir dir] [--dry-run]\n       %s add module <name> [--command] [--adopt] [--with-dependencies] [--dir dir] [--dry-run]\n       %s add page <name> [--crud | --adopt] [--with-dependencies] [--dir dir] [--dry-run]\n       %s add command <name> [--with-dependencies] [--dir dir] [--dry-run]\n       %s add enum <name> <value> [value...] [--dir dir] [--dry-run]", progName, progName, progName, progName, progName, progName, progName, progName, progName)
 			}
 			return nil
 		},
@@ -59,7 +59,7 @@ func addHelp() string {
 	b.WriteString("\n\n`weld add page <name>` writes an Inertia page group: internal/pages/<name>")
 	b.WriteString("\n(a Page type, NewPage and Register(*httpx.Router)) and the default React")
 	b.WriteString("\ncomponent web/src/pages/<Title>/Index.tsx for GET /<name>. It requires the")
-	b.WriteString("\ninertia capability; the regenerated Loom graph mounts the page. --adopt")
+	b.WriteString("\ninertia capability; --crud scaffolds resource routes and forms. --adopt")
 	b.WriteString("\nregisters an existing package without writing files.")
 	b.WriteString("\n\n`weld add seeder <name>` writes internal/data/seeder/seed_<name>.go and")
 	b.WriteString("\nregisters it in the seed capability's register.go index.")

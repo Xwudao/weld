@@ -341,6 +341,7 @@ func (m *Manifest) AddCommand(ref CommandRef) {
 // PageRef pins an installed Inertia page group to the template version that
 // produced it.
 type PageRef struct {
+	CRUD      bool   `json:"crud,omitempty"`
 	Name      string `json:"name"`
 	Version   string `json:"version"`
 	AppliedAt string `json:"appliedAt,omitempty"`

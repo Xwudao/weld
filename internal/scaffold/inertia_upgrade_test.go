@@ -39,7 +39,7 @@ func TestUpgradeInertiaSSRConfigPreservesProjectSettings(t *testing.T) {
 	dir := create(t, t.TempDir())
 	add(t, dir, "inertia")
 	old := readFile(t, filepath.Join(dir, "config.yml"))
-	custom := strings.Replace(old, "port: 13714", "port: 15432", 1)
+	custom := strings.Replace(old, "port: 0", "port: 15432", 1)
 	edited(t, dir, "config.yml", custom)
 	example := readFile(t, filepath.Join(dir, "config.example.yml"))
 	before, _, ok := strings.Cut(example, "# weld:inertia:installed")
@@ -69,6 +69,48 @@ func TestUpgradeInertiaSSRConfigPreservesProjectSettings(t *testing.T) {
 	}
 	if got := readFile(t, filepath.Join(dir, "web/vite.config.ts")); !strings.Contains(got, "ssr-server.ts") {
 		t.Fatal("missing runtime listener configuration")
+	}
+}
+
+func TestUpgradeInertiaManagedRenderer(t *testing.T) {
+	t.Parallel()
+	dir := create(t, t.TempDir())
+	add(t, dir, "inertia")
+	const checker = "web/scripts/check-ssr-bundle.mjs"
+	const server = "web/plugins/ssr-server.ts"
+	weldWrote(t, dir, "inertia", checker, "// validation only\n")
+	weldWrote(t, dir, "inertia", server, "// external only\n")
+	downgrade(t, dir, "inertia", "0.3.0")
+	downgrade(t, dir, "loom", "0.10.0")
+	plan := upgrade(t, dir, []string{"loom", "inertia"}, false)
+	if err := plan.Apply(); err != nil {
+		t.Fatal(err)
+	}
+	for name, part := range map[string]string{checker: "internal/inertiassr/dist/", server: "Bun.serve", "internal/di/di.go": "OnStart: ssr.Start"} {
+		if !strings.Contains(readFile(t, filepath.Join(dir, name)), part) {
+			t.Errorf("%s missing %s", name, part)
+		}
+	}
+}
+
+func TestUpgradeInertiaNamedRoutesPreservesPageSeam(t *testing.T) {
+	t.Parallel()
+	dir := create(t, t.TempDir())
+	add(t, dir, "inertia")
+	const home = "internal/pages/home/page.go"
+	const router = "internal/httpx/router.go"
+	custom := strings.Replace(readFile(t, filepath.Join(dir, home)), `, httpx.Name("home.index")`, "", 1)
+	edited(t, dir, home, custom)
+	current := readFile(t, filepath.Join(dir, router))
+	weldWrote(t, dir, "http", router, current+"\n// old router\n")
+	downgrade(t, dir, "http", "0.11.0")
+	downgrade(t, dir, "inertia", "0.4.0")
+	plan := upgrade(t, dir, []string{"http", "inertia"}, false)
+	if err := plan.Apply(); err != nil {
+		t.Fatal(err)
+	}
+	if readFile(t, filepath.Join(dir, router)) != current || readFile(t, filepath.Join(dir, home)) != custom {
+		t.Fatal("upgrade missed router or rewrote home")
 	}
 }
 

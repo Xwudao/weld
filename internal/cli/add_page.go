@@ -16,12 +16,13 @@ func newAddPageCommand() *cobra.Command {
 		Short: "add an Inertia page group under internal/pages/<name> and web/src/pages/<Title>",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) != 1 {
-				return fmt.Errorf("usage: %s add page <name> [--adopt] [--with-dependencies] [--dir dir] [--dry-run]", progName)
+				return fmt.Errorf("usage: %s add page <name> [--crud | --adopt] [--with-dependencies] [--dir dir] [--dry-run]", progName)
 			}
 			return nil
 		},
 		RunE: runAddPage,
 	}
+	cmd.Flags().Bool("crud", false, "scaffold list, create, show, edit and mutation routes with an in-memory example")
 	cmd.Flags().Bool("adopt", false, "register an existing hand-written internal/pages/<name> package instead of generating one")
 	cmd.Flags().Bool("with-dependencies", false, "install the missing inertia capability (and its requirements) instead of failing")
 	return cmd
@@ -47,7 +48,8 @@ func runAddPage(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	result, err := scaffold.AddPage(scaffold.Request{Dir: dir, Catalog: template.Load(), WithDependencies: withDependencies, Adopt: adopt}, args[0])
+	crud, _ := cmd.Flags().GetBool("crud")
+	result, err := scaffold.AddPage(scaffold.Request{Dir: dir, Catalog: template.Load(), WithDependencies: withDependencies, Adopt: adopt, PageCRUD: crud}, args[0])
 	if err != nil {
 		return err
 	}

@@ -20,6 +20,9 @@ import (
 // something the runtime references.
 var inertiaFiles = []string{
 	"internal/inertiaapp/app.go",
+	"internal/inertiassr/manager.go",
+	"internal/inertiassr/process.go",
+	"web/plugins/ssr-server.ts",
 	"internal/inertiaapp/shared.go",
 	"internal/inertiaapp/template/app.gohtml",
 	"internal/web/web.go",
@@ -79,16 +82,20 @@ func checkInertia(dir string, manifest *project.Manifest, lookPath func(string) 
 	if lookupEnv == nil {
 		lookupEnv = os.LookupEnv
 	}
-	enabled, local, err := inertiaSSRMode(dir, lookupEnv)
+	enabled, local, bun, err := inertiaSSRMode(dir, lookupEnv)
 	if err != nil {
 		add("inertia ssr endpoint", LevelWarn, "check inertia.ssr in config.yml and INERTIA_SSR_* overrides")
 		return
 	}
-	ssrBundle := filepath.Join(dir, "web", "dist-ssr", "app.js")
+	bundle := "web/dist-ssr/app.js"
+	if bun != "" {
+		bundle = "internal/inertiassr/dist/app.js"
+	}
+	ssrBundle := filepath.Join(dir, filepath.FromSlash(bundle))
 	if _, err := os.Stat(ssrBundle); err == nil {
-		add("inertia ssr bundle", LevelOK, "web/dist-ssr/app.js present")
+		add("inertia ssr bundle", LevelOK, "%s present", bundle)
 	} else if enabled {
-		add("inertia ssr bundle", LevelWarn, "SSR is enabled but web/dist-ssr/app.js is missing; run `pnpm --prefix web run build:ssr`")
+		add("inertia ssr bundle", LevelWarn, "SSR is enabled but %s is missing; run `weld build`", bundle)
 	} else {
 		add("inertia ssr bundle", LevelOK, "not built (optional; SSR is off)")
 	}
@@ -103,46 +110,63 @@ func checkInertia(dir string, manifest *project.Manifest, lookPath func(string) 
 	if lookPath == nil {
 		lookPath = exec.LookPath
 	}
-	if path, err := lookPath("bun"); err != nil {
+	if bun == "" {
+		bun = "bun"
+	}
+	if _, err := lookPath(bun); err != nil {
 		add("inertia ssr endpoint", LevelWarn, "local SSR configured but bun is not in PATH; install bun or run the SSR service elsewhere")
 	} else {
-		add("inertia ssr endpoint", LevelOK, "local SSR endpoint (bun: %s)", path)
+		add("inertia ssr endpoint", LevelOK, "local SSR runtime available")
 	}
 }
 
-// inertiaSSRMode needs only the destination host. Never print endpoints or
+// inertiaSSRMode returns a Bun executable only for managed mode. Never print endpoints or
 // YAML errors: both can include credentials.
-func inertiaSSRMode(dir string, lookup func(string) (string, bool)) (enabled, local bool, err error) {
+func inertiaSSRMode(dir string, lookup func(string) (string, bool)) (enabled, local bool, bun string, err error) {
 	if raw, _ := lookup("INERTIA_SSR_URL"); strings.TrimSpace(raw) != "" {
-		return true, isLoopbackURL(strings.TrimSpace(raw)), nil
+		return true, isLoopbackURL(strings.TrimSpace(raw)), "", nil
 	}
 	var cfg struct {
 		Inertia struct {
 			SSR struct {
 				Enabled bool
 				Host    string
+				Mode    string
+				Bun     string
 			}
 		}
 	}
 	if raw, err := os.ReadFile(filepath.Join(dir, "config.yml")); err == nil {
 		if err := yaml.Unmarshal(raw, &cfg); err != nil {
-			return false, false, err
+			return false, false, "", err
 		}
 	} else if !os.IsNotExist(err) {
-		return false, false, err
+		return false, false, "", err
 	}
 	ssr := cfg.Inertia.SSR
 	if value, ok := lookup("INERTIA_SSR_ENABLED"); ok {
 		ssr.Enabled, err = strconv.ParseBool(strings.TrimSpace(value))
 		if err != nil {
-			return false, false, err
+			return false, false, "", err
 		}
+	}
+	if value, ok := lookup("INERTIA_SSR_MODE"); ok {
+		ssr.Mode = strings.TrimSpace(value)
+	}
+	if ssr.Mode == "" || ssr.Mode == "managed" {
+		if value, ok := lookup("INERTIA_SSR_BUN"); ok {
+			ssr.Bun = strings.TrimSpace(value)
+		}
+		if ssr.Bun == "" {
+			ssr.Bun = "bun"
+		}
+		return ssr.Enabled, true, ssr.Bun, nil
 	}
 	if value, ok := lookup("INERTIA_SSR_HOST"); ok {
 		ssr.Host = value
 	}
 	host := strings.TrimSpace(ssr.Host)
-	return ssr.Enabled, host == "" || net.ParseIP(host).IsUnspecified() || loopbackHost(host), nil
+	return ssr.Enabled, host == "" || net.ParseIP(host).IsUnspecified() || loopbackHost(host), "", nil
 }
 
 func isLoopbackURL(raw string) bool {

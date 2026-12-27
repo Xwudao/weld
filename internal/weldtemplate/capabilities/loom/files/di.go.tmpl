@@ -85,6 +85,7 @@ import (
 {{- end}}
 {{- if .Caps.Has "inertia"}}
 	"__module__/internal/inertiaapp"
+	"__module__/internal/inertiassr"
 	"__module__/internal/web"
 {{- end}}
 {{- range .Pages}}
@@ -350,6 +351,7 @@ var appGraph = loom.Graph[*App](
 	// The Inertia runtime: root template, Vite asset injection and the optional
 	// SSR endpoint (INERTIA_SSR_URL). NewShared is the project-owned seam
 	// shared.go, where shared props may depend on injected services.
+	loom.Provide(inertiassr.New),
 	loom.Provide(inertiaapp.NewShared),
 	loom.Provide(inertiaapp.New),
 {{- end}}
@@ -459,10 +461,15 @@ func NewServer(
 	policies []httpserver.NamedPolicy,
 	routes ProjectRoutes,
 	_ *AppDependencies,{{if .Caps.Has "inertia"}}
+	ssr *inertiassr.Manager,
 	inertiaApp *inertiaapp.App,{{end}}{{range .Modules}}
 	{{.Name}}Service {{.Name}}.Service,{{end}}{{range .Pages}}
 	{{.Alias}}Page *{{.Alias}}.Page,{{end}}
 ) *httpserver.Server {
+{{- if .Caps.Has "inertia"}}
+	// Stop in reverse order: drain in-flight renders before reaping Bun.
+	lc.Append(loom.Hook{OnStart: ssr.Start, OnStop: ssr.Stop})
+{{- end}}
 	return newServer(lc, cfg, logger, composeHandler(cfg, logger, policies,{{if .Caps.Has "inertia"}}
 		inertiaApp,{{end}}{{range .Modules}}
 		{{.Name}}Service,{{end}}{{range .Pages}}

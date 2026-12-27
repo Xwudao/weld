@@ -16,8 +16,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/Xwudao/weld/internal/project"
-
 	"github.com/Xwudao/weld/internal/projectcfg"
 )
 
@@ -40,7 +38,7 @@ type Request struct {
 	WebInstalled bool
 	// Inertia reports that the installed frontend is Inertia rather than an
 	// SPA: the frontend build also produces the SSR bundle, which is verified
-	// and placed beside the binaries at <output>/ssr/app.js.
+	// and embedded in every Go binary.
 	Inertia bool
 	// Stdout and Stderr receive the output of every command.
 	Stdout io.Writer
@@ -55,8 +53,7 @@ type Result struct {
 	Binaries []string
 	// WebBuilt reports whether the frontend was built.
 	WebBuilt bool
-	// SSRBundle is the Inertia SSR bundle placed in the output layout, relative
-	// to Dir (for example bin/ssr/app.js). Empty when no SSR bundle was produced.
+	// SSRBundle names the verified embed input, not a separate output.
 	SSRBundle string
 }
 
@@ -104,19 +101,23 @@ func Run(req Request) (*Result, error) {
 		result.WebBuilt = true
 	}
 
-	// Validate the companion artifact before replacing any Go binary. Keep
-	// the last successful bundle available until all targets have built.
-	var bundle []byte
+	// The bundle checker stages only the verified app.js for go:embed.
 	if req.Inertia {
-		source := filepath.Join(req.Dir, cfg.EffectiveDev().Frontend.Dir, "dist-ssr", "app.js")
-		if !req.DryRun {
-			var err error
-			bundle, err = os.ReadFile(source)
-			if err != nil && (webEnabled || !errors.Is(err, os.ErrNotExist)) {
-				return nil, fmt.Errorf("read Inertia SSR bundle %s: %w", source, err)
+		const input = "internal/inertiassr/dist/app.js"
+		if req.DryRun {
+			if req.Stdout != nil {
+				fmt.Fprintf(req.Stdout, "dry run: embed %s (if built or prepared)\n", input)
 			}
-			if err == nil && len(bundle) == 0 {
-				return nil, fmt.Errorf("empty Inertia SSR bundle %s", source)
+		} else {
+			info, err := os.Stat(filepath.Join(req.Dir, input))
+			switch {
+			case err == nil:
+				if !info.Mode().IsRegular() || info.Size() == 0 {
+					return nil, fmt.Errorf("invalid Inertia SSR bundle %s", input)
+				}
+				result.SSRBundle = input
+			case webEnabled || !errors.Is(err, os.ErrNotExist):
+				return nil, fmt.Errorf("check Inertia SSR bundle %s: %w", input, err)
 			}
 		}
 	}
@@ -143,29 +144,6 @@ func Run(req Request) (*Result, error) {
 			return nil, fmt.Errorf("go build %s/%s: %w", target.OS, target.Arch, err)
 		}
 		result.Binaries = append(result.Binaries, out)
-	}
-	if req.Inertia {
-		target := filepath.ToSlash(filepath.Join(outputDir, "ssr", "app.js"))
-		path := filepath.Join(req.Dir, target)
-		switch {
-		case req.DryRun:
-			if req.Stdout != nil {
-				fmt.Fprintf(req.Stdout, "dry run: publish Inertia SSR bundle to %s (if built or prepared)\n", target)
-			}
-		case bundle != nil:
-			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-				return nil, fmt.Errorf("create SSR output directory: %w", err)
-			}
-			if err := project.WriteAtomic(path, bundle); err != nil {
-				return nil, fmt.Errorf("publish SSR bundle %s: %w", target, err)
-			}
-			result.SSRBundle = target
-		default:
-			// A successful CSR-only build must not advertise a previous bundle.
-			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return nil, fmt.Errorf("remove stale SSR bundle: %w", err)
-			}
-		}
 	}
 	return result, nil
 }

@@ -442,6 +442,8 @@ func (r *moduleReader) endpoint(call *ast.CallExpr, verb string) error {
 			return fmt.Errorf("custom/dynamic endpoint options are unsupported")
 		}
 		switch fn.Name() {
+		case "Name":
+			op.RouteName, err = r.str(opt.Args[0])
 		case "Operation":
 			op.Name, err = r.str(opt.Args[0])
 		case "WithStatus":

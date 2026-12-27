@@ -26,6 +26,8 @@ type Contract struct {
 }
 
 type Operation struct {
+	// RouteName belongs to the route listing, not the wire contract.
+	RouteName string   `json:"-"`
 	Name      string   `json:"name"`
 	Module    string   `json:"module"`
 	Method    string   `json:"method"`

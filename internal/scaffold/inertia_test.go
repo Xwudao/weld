@@ -85,7 +85,7 @@ func TestAddInertiaInstallsRuntimePagesAndFrontend(t *testing.T) {
 	}
 	for _, path := range []string{"config.yml", "config.example.yml"} {
 		data := readFile(t, filepath.Join(dir, path))
-		if strings.Count(data, "inertia:\n") != 1 || !strings.Contains(data, "port: 13714") {
+		if strings.Count(data, "inertia:\n") != 1 || !strings.Contains(data, "port: 0") {
 			t.Errorf("%s: missing or repeated SSR configuration", path)
 		}
 	}
@@ -99,6 +99,8 @@ func TestAddInertiaInstallsRuntimePagesAndFrontend(t *testing.T) {
 
 	di := readFile(t, filepath.Join(dir, "internal/di/di.go"))
 	for _, want := range []string{
+		"loom.Provide(inertiassr.New)",
+		"OnStart: ssr.Start, OnStop: ssr.Stop",
 		"loom.Provide(inertiaapp.NewShared)",
 		"loom.Provide(inertiaapp.New)",
 		"loom.Provide(homepage.NewPage)",
@@ -117,7 +119,7 @@ func TestAddInertiaInstallsRuntimePagesAndFrontend(t *testing.T) {
 	if !manifest.HasCapability("inertia") {
 		t.Fatalf("inertia not recorded: %+v", manifest.Capabilities)
 	}
-	if !manifest.HasPage("home") || manifest.PageVersion("home") != "0.1.1" {
+	if !manifest.HasPage("home") || manifest.PageVersion("home") != "0.2.0" {
 		t.Fatalf("shipped home page not recorded: %+v", manifest.Pages)
 	}
 	if got := manifest.FrontendKind(); got != project.FrontendInertia {

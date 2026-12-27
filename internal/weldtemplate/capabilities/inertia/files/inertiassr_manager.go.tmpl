@@ -1,0 +1,147 @@
+// Package inertiassr supervises the private renderer for the HTTP graph.
+// Constructing a graph never starts a process.
+package inertiassr
+
+import (
+	"context"
+	"embed"
+	"errors"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"__module__/internal/config"
+	"__module__/internal/logging"
+)
+
+// Include the placeholder on a fresh checkout, before any frontend build.
+//
+//go:embed all:dist
+var assets embed.FS
+
+// Manager publishes an immutable destination only after a successful health
+// check. Loom serializes Start and Stop; render requests run concurrently.
+type Manager struct {
+	settings config.InertiaSSR
+	logger   logging.Logger
+	managed  bool
+	active   atomic.Pointer[destination]
+	cancel   context.CancelFunc
+	done     chan struct{}
+}
+
+type destination struct {
+	address string
+	key     string
+}
+
+// New selects the runtime without looking up Bun or loading the bundle.
+func New(cfg *config.Config, logger logging.Logger) *Manager {
+	s := cfg.Inertia.SSR
+	return &Manager{settings: s, logger: logger, managed: s.Enabled && s.Mode == "managed" &&
+		strings.TrimSpace(os.Getenv("WELD_VITE_ORIGIN")) == "" && strings.TrimSpace(os.Getenv("INERTIA_SSR_URL")) == ""}
+}
+
+// Managed distinguishes a temporarily unavailable child from an external URL.
+func (m *Manager) Managed() bool { return m != nil && m.managed }
+
+// Ready reports whether a managed render can be attempted.
+func (m *Manager) Ready() bool { return m.active.Load() != nil }
+
+func (m *Manager) warn(message string) {
+	if m.logger != nil {
+		m.logger.Warn(message)
+	}
+}
+
+// Start waits for the first attempt only. A missing renderer never prevents
+// the HTTP listener from starting, and transient failures retry in the background.
+func (m *Manager) Start(ctx context.Context) error {
+	if !m.managed || m.done != nil {
+		return nil
+	}
+	script, err := assets.ReadFile("dist/app.js")
+	if err != nil || len(script) == 0 {
+		m.warn("managed SSR unavailable: run weld build to embed the renderer")
+		return nil
+	}
+	// A lifecycle start deadline is not the lifetime of the server.
+	run, cancel := context.WithCancel(context.Background())
+	m.cancel = cancel
+	m.done = make(chan struct{})
+	ready := make(chan struct{})
+	firstAttempt := sync.OnceFunc(func() { close(ready) })
+	go func() {
+		defer close(m.done)
+		delay := time.Second
+		for run.Err() == nil {
+			started := time.Now()
+			m.runChild(run, script, firstAttempt)
+			firstAttempt()
+			if run.Err() != nil {
+				return
+			}
+			m.warn("managed SSR stopped or failed to start; check Bun and listener settings; retrying with CSR fallback")
+			if time.Since(started) > time.Minute {
+				delay = time.Second
+			}
+			select {
+			case <-run.Done():
+				return
+			case <-time.After(delay):
+			}
+			delay = min(delay*2, 30*time.Second)
+		}
+	}()
+	select {
+	case <-ready:
+		return nil
+	case <-ctx.Done():
+		cancel()
+		<-m.done
+		return ctx.Err()
+	}
+}
+
+// Stop interrupts both a pending retry and a live child, and waits for Wait
+// to reap the process. HTTP shutdown precedes this hook.
+func (m *Manager) Stop(ctx context.Context) error {
+	if m.cancel == nil {
+		return nil
+	}
+	m.cancel()
+	select {
+	case <-m.done:
+		m.done = nil
+		m.cancel = nil
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// RoundTrip routes to the current child, never to a stale static port or
+// proxy. The manager is used only by the managed SSR HTTP client.
+func (m *Manager) RoundTrip(req *http.Request) (*http.Response, error) {
+	d := m.active.Load()
+	if d == nil {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, errors.New("managed SSR not ready")
+	}
+	return d.send(req)
+}
+
+func (d *destination) send(req *http.Request) (*http.Response, error) {
+	r := req.Clone(req.Context())
+	r.URL.Host = d.address
+	r.Host = d.address
+	r.Header.Set("X-Weld-SSR", d.key)
+	return localTransport.RoundTrip(r)
+}
+
+var localTransport = &http.Transport{MaxIdleConns: 16, IdleConnTimeout: 30 * time.Second}

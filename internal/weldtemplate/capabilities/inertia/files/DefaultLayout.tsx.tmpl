@@ -1,5 +1,6 @@
 import { Link } from '@inertiajs/react'
 import type { ReactNode } from 'react'
+import { home } from '@/routes'
 
 /**
  * The layout every page wraps itself in. Keep it free of browser-only globals at
@@ -9,11 +10,11 @@ export default function DefaultLayout({ children }: { children: ReactNode }) {
   return (
     <div className="app-shell">
       <header className="app-header">
-        <Link href="/" className="app-brand">
+        <Link href={home.index()} className="app-brand">
           __name__
         </Link>
         <nav className="app-nav">
-          <Link href="/">Home</Link>
+          <Link href={home.index()}>Home</Link>
         </nav>
       </header>
       {children}

@@ -1,0 +1,42 @@
+package httpx
+
+import (
+	"context"
+	"net/http"
+	"testing"
+)
+
+func TestNamedRoutes(t *testing.T) {
+	r := NewRouter(http.NewServeMux())
+	handler := func(http.ResponseWriter, *http.Request) {}
+	r.Get("/{$}", handler, Name("home.index"))
+	group := r.Group("/articles")
+	group.Get("/{id}", handler, Name("article.show"))
+	group.Get("/{id}/files/{tail...}", handler, Name("article.files"))
+	NoInput(r, http.MethodPost, "/status", func(context.Context) (string, error) { return "ok", nil }, Operation("status_op"), Name("status"))
+	for _, tc := range []struct {
+		name, want string
+		args       []string
+	}{
+		{"home.index", "/", nil}, {"article.show", "/articles/%2B%40%3A%26", []string{"+@:&"}}, {"article.show", "/articles/a%2Fb%20c", []string{"a/b c"}},
+		{"article.files", "/articles/4/files/a/b%3F", []string{"4", "a/b?"}}, {"status", "/status", nil},
+	} {
+		if got, err := group.URL(tc.name, tc.args...); err != nil || got != tc.want {
+			t.Errorf("%s = %s %v", tc.name, got, err)
+		}
+	}
+	for _, args := range [][]string{nil, {".."}, {"x", "y"}, {""}} {
+		if _, err := r.URL("article.show", args...); err == nil {
+			t.Fatal("accepted invalid parameters")
+		}
+	}
+	if _, err := r.URL("missing"); err == nil {
+		t.Fatal("accepted unknown name")
+	}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("duplicate name accepted")
+		}
+	}()
+	r.Post("/other", handler, Name("article.show"))
+}

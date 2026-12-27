@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 
+	"github.com/Xwudao/weld/internal/httpcontract"
 	"github.com/Xwudao/weld/internal/migration"
 	"github.com/Xwudao/weld/internal/project"
 	"github.com/Xwudao/weld/internal/template"
@@ -34,7 +35,8 @@ type planner struct {
 	// initial is the installed set before this plan. The exclusive-group check
 	// distinguishes "already installed" from "conflicts within this request" by
 	// it, so the error names the right cause.
-	initial map[string]bool
+	initial      map[string]bool
+	initialPages int
 	// migrations allocates goose versions per migration directory, created on
 	// first use so a plan that ships no migration never reads the project.
 	migrations map[string]*migration.Allocator
@@ -47,13 +49,14 @@ func newPlanner(req Request, manifest *project.Manifest, result *Result) *planne
 		initial[name] = true
 	}
 	return &planner{
-		req:      req,
-		manifest: manifest,
-		result:   result,
-		planned:  map[string][]byte{},
-		index:    map[string]int{},
-		present:  present,
-		initial:  initial,
+		req:          req,
+		manifest:     manifest,
+		result:       result,
+		planned:      map[string][]byte{},
+		index:        map[string]int{},
+		present:      present,
+		initial:      initial,
+		initialPages: len(manifest.Pages),
 	}
 }
 
@@ -162,6 +165,15 @@ func (p *planner) payloadPath(capability string, file template.File) (string, er
 // finish renders the dependency graph for the resulting installed set and
 // writes the manifest.
 func (p *planner) finish() error {
+	if len(p.manifest.Pages) != p.initialPages && p.manifest.UsesInertia() {
+		op, err := httpcontract.PlanRoutes(p.req.Dir, p.manifest, p.planned)
+		if err != nil {
+			return err
+		}
+		if op != nil {
+			p.upsert(*op)
+		}
+	}
 	// Before regenerating the graph, make sure the stable provider seams it will
 	// reference in its own package exist: a project scaffolded by an older weld
 	// (or one adding a module) may lack a file a newer weld introduced, and

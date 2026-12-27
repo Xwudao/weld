@@ -25,6 +25,7 @@ const backendProxy = { target: backendTarget, changeOrigin: true }
 // server) versus inertia.html, whose hashed assets Go reads from the manifest.
 // env.isSsrBuild is what `vite build --ssr` sets.
 export default defineConfig((env) => ({
+  resolve: { alias: { '@': resolve('src') } },
   plugins: [
     // Keep the official v3 renderer and the Vite dev endpoint. Only the
     // production entry delegates its server startup to the Bun runtime.
@@ -72,7 +73,7 @@ export default defineConfig((env) => ({
       '/': devPageProxy(backendTarget),
     },
   },
-  // `vite build --ssr` runs from an uploaded ssr/ directory that carries no
+  // The embedded renderer runs on stdin with no accompanying
   // node_modules, so every dependency has to be inlined into that bundle. In dev
   // the SSR endpoint runs modules through Vite's module runner, where inlining
   // breaks CommonJS dependencies, so the key is absent there.

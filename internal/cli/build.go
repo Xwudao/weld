@@ -2,12 +2,14 @@ package cli
 
 import (
 	"fmt"
+	"io"
 
 	"github.com/spf13/cobra"
 
 	"github.com/Xwudao/weld/internal/build"
 	"github.com/Xwudao/weld/internal/docker"
 	"github.com/Xwudao/weld/internal/hook"
+	"github.com/Xwudao/weld/internal/httpcontract"
 	"github.com/Xwudao/weld/internal/project"
 	"github.com/Xwudao/weld/internal/projectcfg"
 )
@@ -90,6 +92,9 @@ func runBuild(cmd *cobra.Command, args []string) error {
 		if err := runHooks(cmd, cfg, hook.EventBuildPre, dry, buildEnv...); err != nil {
 			return err
 		}
+		if err := syncPageRoutes(dir, frontend, dry, stdout); err != nil {
+			return err
+		}
 		built, err := docker.Run(docker.Request{Dir: dir, Name: name, Config: cfg, Overrides: projectcfg.DockerConfig{Image: image, Dockerfile: dockerfile, Platform: platform}, WebInstalled: webInstalled, Inertia: frontend == project.FrontendInertia, HTTPInstalled: httpInstalled, Stdout: stdout, Stderr: cmd.ErrOrStderr(), DryRun: dry})
 		if err != nil {
 			return err
@@ -107,6 +112,24 @@ func runBuild(cmd *cobra.Command, args []string) error {
 	return err
 }
 
+func syncPageRoutes(dir string, frontend project.FrontendKind, dry bool, out io.Writer) error {
+	if frontend != project.FrontendInertia {
+		return nil
+	}
+	changed, err := httpcontract.RefreshRoutes(dir, dry)
+	if err != nil {
+		return err
+	}
+	if changed {
+		if dry {
+			fmt.Fprintln(out, "dry run: generate web/src/routes.ts")
+		} else {
+			fmt.Fprintln(out, "generated web/src/routes.ts")
+		}
+	}
+	return nil
+}
+
 // buildHookEnv returns the environment of the build.pre and build.post hooks:
 // build.env, then the WELD_* value it must not override.
 func buildHookEnv(cfg *projectcfg.Config) []string {
@@ -121,6 +144,9 @@ func buildHost(cmd *cobra.Command, dir, name string, cfg *projectcfg.Config, fro
 	buildEnv := buildHookEnv(cfg)
 	dry, _ := cmd.Flags().GetBool("dry-run")
 	if err := runHooks(cmd, cfg, hook.EventBuildPre, dry, buildEnv...); err != nil {
+		return nil, err
+	}
+	if err := syncPageRoutes(dir, frontend, dry, stdout); err != nil {
 		return nil, err
 	}
 	result, err := build.Run(build.Request{
@@ -145,17 +171,11 @@ func buildHost(cmd *cobra.Command, dir, name string, cfg *projectcfg.Config, fro
 	if result.WebBuilt {
 		fmt.Fprintln(stdout, "built frontend")
 	}
-	if result.SSRBundle != "" {
-		for _, binary := range result.Binaries {
-			fmt.Fprintf(stdout, "Built binary: %s\n", binary)
-		}
-	} else {
-		for _, binary := range result.Binaries {
-			fmt.Fprintf(stdout, "built %s\n", binary)
-		}
+	for _, binary := range result.Binaries {
+		fmt.Fprintf(stdout, "built %s\n", binary)
 	}
 	if result.SSRBundle != "" {
-		fmt.Fprintf(stdout, "Built Inertia SSR bundle: %s\n", result.SSRBundle)
+		fmt.Fprintf(stdout, "Embedded Inertia SSR bundle: %s\n", result.SSRBundle)
 	}
 	return result, nil
 }

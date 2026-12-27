@@ -10,7 +10,7 @@ import (
 	"github.com/Xwudao/weld/internal/projectcfg"
 )
 
-func TestBuildInertiaRunsClientAndSSRStepsAndPlacesBundle(t *testing.T) {
+func TestBuildInertiaRunsClientAndSSRStepsAndEmbedsBundle(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	webDir := filepath.Join(dir, "web")
@@ -20,8 +20,8 @@ func TestBuildInertiaRunsClientAndSSRStepsAndPlacesBundle(t *testing.T) {
 	var calls []call
 	runner := func(name, cwd string, env []string, args ...string) error {
 		calls = append(calls, call{name: name, dir: cwd, env: env, args: args})
-		if name == "pnpm" && len(args) == 2 && args[1] == "build:ssr" {
-			ssrDir := filepath.Join(webDir, "dist-ssr")
+		if name == "pnpm" && len(args) == 2 && args[1] == "check:ssr-bundle" {
+			ssrDir := filepath.Join(dir, "internal", "inertiassr", "dist")
 			if err := os.MkdirAll(ssrDir, 0o755); err != nil {
 				return err
 			}
@@ -36,15 +36,11 @@ func TestBuildInertiaRunsClientAndSSRStepsAndPlacesBundle(t *testing.T) {
 	if !result.WebBuilt {
 		t.Fatal("WebBuilt = false")
 	}
-	if got, want := result.SSRBundle, "bin/ssr/app.js"; got != want {
+	if got, want := result.SSRBundle, "internal/inertiassr/dist/app.js"; got != want {
 		t.Fatalf("SSRBundle = %q, want %q", got, want)
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, "bin", "ssr", "app.js"))
-	if err != nil {
-		t.Fatalf("placed bundle: %v", err)
-	}
-	if string(raw) != "bundle" {
-		t.Fatalf("placed bundle = %q", raw)
+	if _, err := os.Stat(filepath.Join(dir, "bin", "ssr")); !os.IsNotExist(err) {
+		t.Fatal("unexpected companion output")
 	}
 	if len(calls) != 6 {
 		t.Fatalf("calls = %d, want install, typecheck, build:client, build:ssr, check:ssr-bundle, go build", len(calls))
@@ -68,7 +64,7 @@ func TestBuildInertiaPreservesLastBundleOnFailure(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, "web"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	stale := filepath.Join(dir, "bin", "ssr", "app.js")
+	stale := filepath.Join(dir, "internal", "inertiassr", "dist", "app.js")
 	if err := os.MkdirAll(filepath.Dir(stale), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -89,13 +85,13 @@ func TestBuildInertiaPreservesLastBundleOnFailure(t *testing.T) {
 	}
 }
 
-func TestBuildInertiaWithoutWebStepCopiesPreparedBundle(t *testing.T) {
+func TestBuildInertiaWithoutWebStepEmbedsPreparedBundle(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "web", "dist-ssr"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "internal", "inertiassr", "dist"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "web", "dist-ssr", "app.js"), []byte("prepared"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "internal", "inertiassr", "dist", "app.js"), []byte("prepared"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	cfg := &projectcfg.Config{Build: projectcfg.BuildConfig{Web: boolPtr(false)}}
@@ -107,7 +103,7 @@ func TestBuildInertiaWithoutWebStepCopiesPreparedBundle(t *testing.T) {
 	if result.WebBuilt {
 		t.Fatal("WebBuilt = true with build.web: false")
 	}
-	if result.SSRBundle != "bin/ssr/app.js" {
+	if result.SSRBundle != "internal/inertiassr/dist/app.js" {
 		t.Fatalf("SSRBundle = %q", result.SSRBundle)
 	}
 	if len(calls) != 1 || calls[0].name != "go" {
@@ -126,6 +122,23 @@ func TestBuildInertiaWithoutWebStepAndNoBundleSkipsSSR(t *testing.T) {
 	}
 	if result.SSRBundle != "" {
 		t.Fatalf("SSRBundle = %q, want empty", result.SSRBundle)
+	}
+}
+
+func TestBuildInertiaRequiresVerifiedEmbedInput(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "web"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	var calls []call
+	_, err := Run(Request{Dir: dir, Name: "demo", WebInstalled: true, Inertia: true, Runner: recorder(&calls)})
+	if err == nil || !strings.Contains(err.Error(), "internal/inertiassr/dist/app.js") {
+		t.Fatalf("missing bundle: %v", err)
+	}
+	for _, call := range calls {
+		if call.name == "go" {
+			t.Fatal("built without verified bundle")
+		}
 	}
 }
 

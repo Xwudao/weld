@@ -27,7 +27,7 @@ func TestTemplateVersions(t *testing.T) {
 	if err != nil || len(caps) == 0 {
 		t.Fatalf("no baseline capabilities under %s: %v", root, err)
 	}
-	for _, name := range append(caps, "modules/module.json", "commands/command.json", "crud/crud.json") {
+	for _, name := range append(caps, "modules/module.json", "commands/command.json", "crud/crud.json", "pages/page.json") {
 		t.Run(name, func(t *testing.T) {
 			if err := checkRelease(base, FS(), name); err != nil {
 				t.Fatal(err)

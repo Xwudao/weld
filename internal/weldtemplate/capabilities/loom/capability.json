@@ -1,6 +1,6 @@
 {
   "name": "loom",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "kind": "add",
   "summary": "Compile-time dependency injection: one Loom graph wires the configuration, the logger and the installed bindings, and, once http is installed, the HTTP server and the business modules. Every added capability is a Loom project.",
   "requires": ["config"],
@@ -25,6 +25,11 @@
     { "path": "Makefile", "marker": "loom", "source": "files/Makefile.snippet" }
   ],
   "changes": [
+    {
+      "version": "0.11.0",
+      "summary": "Start managed Inertia SSR before the HTTP listener and stop it after draining HTTP.",
+      "actions": ["For Inertia projects upgrade inertia and loom together and regenerate the server graph."]
+    },
     {
       "version": "0.10.0",
       "summary": "the regenerated dependency graph binds the Inertia runtime (inertiaapp.NewShared, inertiaapp.New) and every recorded page group (internal/pages/<name>), and mounts each page's Register on the shared router",

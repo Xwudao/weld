@@ -44,6 +44,8 @@ type Router struct {
 // Route describes one route registered on the composition's mux. It is what
 // Router.Routes returns so a development build can print the composed surface.
 type Route struct {
+	// Name identifies this route for reverse URL generation.
+	Name string
 	// Operation is the optional stable interface ID used by contract export.
 	Operation string
 	// Method is the HTTP method, or "*" when the pattern carried no method.
@@ -62,12 +64,22 @@ type Route struct {
 type routeTable struct {
 	mu     sync.Mutex
 	routes []Route
+	named  map[string]string
 }
 
 func (t *routeTable) add(route Route) {
 	t.mu.Lock()
+	defer t.mu.Unlock()
+	if route.Name != "" {
+		if t.named == nil {
+			t.named = make(map[string]string)
+		}
+		if _, exists := t.named[route.Name]; exists {
+			panic("httpx: duplicate route name " + route.Name)
+		}
+		t.named[route.Name] = route.Pattern
+	}
 	t.routes = append(t.routes, route)
-	t.mu.Unlock()
 }
 
 func (t *routeTable) all() []Route {
@@ -158,7 +170,7 @@ func (r *Router) Handle(pattern string, handler http.Handler, opts ...Option) {
 	names := r.routePolicyNames(cfg)
 	full := r.fullPattern(pattern)
 	r.mux.Handle(full, r.wrap(Chain(r.resolvePolicies(names)...)(handler)))
-	r.record(full, names, cfg.operation)
+	r.record(full, names, cfg.operation, cfg.name)
 }
 
 // HandleFunc registers a raw handler function under the router's prefix.
@@ -320,7 +332,7 @@ func joinPath(prefix, path string) string {
 }
 
 // record adds one registered route to the shared table.
-func (r *Router) record(pattern string, policies []string, operation string) {
+func (r *Router) record(pattern string, policies []string, operation, name string) {
 	if r.routes == nil {
 		return
 	}
@@ -328,7 +340,7 @@ func (r *Router) record(pattern string, policies []string, operation string) {
 	if !ok {
 		method = "*"
 	}
-	r.routes.add(Route{Operation: operation, Method: method, Pattern: path, Policies: append([]string(nil), policies...)})
+	r.routes.add(Route{Name: name, Operation: operation, Method: method, Pattern: path, Policies: append([]string(nil), policies...)})
 }
 
 // Routes returns the routes registered on the composition's mux, in
@@ -351,7 +363,7 @@ func (r *Router) LogRoutes(logger logging.Logger) {
 		return
 	}
 	for _, route := range r.Routes() {
-		logger.Info("route", "method", route.Method, "path", route.Pattern, "policies", policyLabel(route.Policies))
+		logger.Info("route", "method", route.Method, "path", route.Pattern, "name", route.Name, "policies", policyLabel(route.Policies))
 	}
 }
 

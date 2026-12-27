@@ -27,7 +27,7 @@ func NewPage(app *inertiaapp.App) *Page {
 // net/http's ServeMux patterns; the web capability's handler owns the fallback
 // for every path no page matches.
 func (p *Page) Register(router *httpx.Router) {
-	router.Get("/{$}", p.Index)
+	router.Get("/{$}", p.Index, httpx.Name("home.index"))
 }
 
 // Index renders the Home/Index Inertia page.

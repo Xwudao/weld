@@ -4,5 +4,3 @@
 	pnpm --prefix web run build:client
 	pnpm --prefix web run build:ssr
 	pnpm --prefix web run check:ssr-bundle
-	mkdir -p bin/ssr
-	cp web/dist-ssr/app.js bin/ssr/app.js.tmp && mv bin/ssr/app.js.tmp bin/ssr/app.js

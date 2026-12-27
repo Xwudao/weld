@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 // Guards the deployment contract of the Inertia SSR bundle.
 //
-// web/dist-ssr is deployed on its own to <app dir>/ssr and started there with
-// `bun ./ssr/app.js`. There is no node_modules beside it and no package install
+// The binary feeds the verified renderer to Bun on stdin. Standalone services
+// can run the same file. There is no node_modules beside it and no package install
 // at startup, so the bundle has to be one self-contained JS file: every
 // dependency is inlined (web/vite.config.ts sets ssr.noExternal) and every
 // dynamic import is resolved at build time (output.codeSplitting: false), so the
 // pages the entry reaches through import.meta.glob are inlined instead of
 // becoming assets/*.js chunks. A bare package import here is a server that
 // cannot start, which Go can only degrade to client-side rendering.
-import { readFile, readdir } from 'node:fs/promises'
+import { readFile, readdir, mkdir, writeFile, rename, rm } from 'node:fs/promises'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -86,7 +86,7 @@ if (stray.length > 0) {
   fail(
     'web/dist-ssr holds more than the single app.js bundle:\n  ' +
       stray.join('\n  ') +
-      '\nThe SSR process is started with `bun ./ssr/app.js` and nothing else' +
+      '\nOnly app.js is embedded and nothing else' +
       ' travels with it; inline the chunks with build.rollupOptions.output' +
       '.codeSplitting = false in web/vite.config.ts',
   )
@@ -153,6 +153,18 @@ if (computed > 0) {
     `web/dist-ssr/app.js has ${computed} dynamic import(s) with a computed` +
       ' specifier; every page has to be inlined into the single bundle',
   )
+}
+
+// Only publish the verified JS, never Vite's source maps or compressed copies.
+// Keep the last good embed input intact when validation fails.
+const dist = new URL('../../internal/inertiassr/dist/', import.meta.url)
+await mkdir(dist, { recursive: true })
+const temporary = new URL(`app.js.${process.pid}.tmp`, dist)
+try {
+  await writeFile(temporary, source, { flag: 'wx', mode: 0o644 })
+  await rename(temporary, new URL('app.js', dist))
+} finally {
+  await rm(temporary, { force: true })
 }
 
 console.log(

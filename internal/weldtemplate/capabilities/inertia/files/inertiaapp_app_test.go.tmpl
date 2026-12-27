@@ -19,7 +19,7 @@ func TestViteIsExplicitAndJSONIsPrivate(t *testing.T) {
 	t.Setenv("INERTIA_SSR_URL", "")
 	t.Setenv("INERTIA_DEV_ORIGIN", "")
 	t.Setenv("INERTIA_VERSION", "test")
-	app := New(&config.Config{Environment: config.EnvironmentLocal}, nil, nil)
+	app := New(&config.Config{Environment: config.EnvironmentLocal}, nil, nil, nil)
 	if app.manager.IsSsrEnabled() {
 		t.Fatal("local binary contacted Vite without weld dev")
 	}
@@ -29,7 +29,7 @@ func TestViteIsExplicitAndJSONIsPrivate(t *testing.T) {
 		t.Fatalf("Inertia JSON status/cache = %d/%q", w.Code, w.Header().Get("Cache-Control"))
 	}
 	t.Setenv("WELD_VITE_ORIGIN", "http://localhost:5199")
-	app = New(&config.Config{Environment: config.EnvironmentProduction}, nil, nil)
+	app = New(&config.Config{Environment: config.EnvironmentProduction}, nil, nil, nil)
 	w = httptest.NewRecorder()
 	app.Render(w, httptest.NewRequest("GET", "/", nil), "Home/Index", nil, WithoutSSR())
 	if !strings.Contains(w.Body.String(), "http://localhost:5199/@vite/client") {

@@ -1,0 +1,153 @@
+// Package __modname__ is an Inertia resource example. Records are public and
+// process-local. Inject a persistent service and apply your project's access
+// and CSRF policies before using these routes with real data.
+package __modname__
+
+import (
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+
+	"__module__/internal/httpx"
+	"__module__/internal/inertiaapp"
+)
+
+type item struct {
+	ID    int    `json:"id"`
+	Title string `json:"title"`
+}
+
+// Page owns the __modname__ routes and a bounded demo store.
+type Page struct {
+	app    *inertiaapp.App
+	router *httpx.Router
+	mu     sync.RWMutex
+	next   int
+	items  map[int]item
+}
+
+// NewPage injects the page runtime. Add service dependencies here.
+func NewPage(app *inertiaapp.App) *Page {
+	return &Page{app: app, items: make(map[int]item)}
+}
+
+// Register keeps the URL definitions in Go. Run weld routes generate after edits.
+func (p *Page) Register(router *httpx.Router) {
+	p.router = router
+	resource := router.Group("/__modname__")
+	resource.Get("", p.Index, httpx.Name("__modname__.index"))
+	resource.Get("/create", p.Create, httpx.Name("__modname__.create"))
+	resource.Post("", p.Store, httpx.Name("__modname__.store"))
+	resource.Get("/{id}", p.Show, httpx.Name("__modname__.show"))
+	resource.Get("/{id}/edit", p.Edit, httpx.Name("__modname__.edit"))
+	resource.Put("/{id}", p.Update, httpx.Name("__modname__.update"))
+	resource.Delete("/{id}", p.Destroy, httpx.Name("__modname__.destroy"))
+}
+
+// Index lists a snapshot so the lock is not held across rendering.
+func (p *Page) Index(w http.ResponseWriter, r *http.Request) {
+	p.mu.RLock()
+	items := make([]item, 0, len(p.items))
+	for _, it := range p.items {
+		items = append(items, it)
+	}
+	p.mu.RUnlock()
+	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
+	p.app.Render(w, r, "__ModName__/Index", inertiaapp.Props{"title": "__ModName__", "items": items})
+}
+
+// Create renders the empty form.
+func (p *Page) Create(w http.ResponseWriter, r *http.Request) {
+	p.app.Render(w, r, "__ModName__/Create", inertiaapp.Props{})
+}
+
+// Show displays a record.
+func (p *Page) Show(w http.ResponseWriter, r *http.Request) { p.renderItem(w, r, "Show") }
+
+// Edit renders the current values.
+func (p *Page) Edit(w http.ResponseWriter, r *http.Request) { p.renderItem(w, r, "Edit") }
+
+func (p *Page) renderItem(w http.ResponseWriter, r *http.Request, component string) {
+	id, _ := strconv.Atoi(r.PathValue("id"))
+	p.mu.RLock()
+	it, ok := p.items[id]
+	p.mu.RUnlock()
+	if !ok {
+		p.app.NotFound(w, r)
+		return
+	}
+	p.app.Render(w, r, "__ModName__/"+component, inertiaapp.Props{"item": it})
+}
+
+// Store inserts one item.
+func (p *Page) Store(w http.ResponseWriter, r *http.Request) { p.save(w, r, false) }
+
+// Update changes an existing item.
+func (p *Page) Update(w http.ResponseWriter, r *http.Request) { p.save(w, r, true) }
+
+func (p *Page) save(w http.ResponseWriter, r *http.Request, update bool) {
+	input, err := httpx.DecodeJSON[struct {
+		Title string `json:"title"`
+	}](r, 4096, nil)
+	if err != nil {
+		if decode, ok := err.(*httpx.DecodeError); ok {
+			err = httpx.NewHTTPError(decode.Status, decode.Message)
+		}
+		p.app.Error(w, r, err)
+		return
+	}
+	id, _ := strconv.Atoi(r.PathValue("id"))
+	title := strings.TrimSpace(input.Title)
+	if title == "" || len([]rune(title)) > 120 {
+		component := "Create"
+		if update {
+			component = "Edit"
+		}
+		p.app.Render(w, r, "__ModName__/"+component, inertiaapp.Props{"item": item{ID: id, Title: input.Title}, "errors": map[string]string{"title": "Enter a title of 1–120 characters."}})
+		return
+	}
+	p.mu.Lock()
+	if update {
+		if _, ok := p.items[id]; !ok {
+			p.mu.Unlock()
+			http.NotFound(w, r)
+			return
+		}
+	} else {
+		if len(p.items) >= 1000 {
+			p.mu.Unlock()
+			http.Error(w, "demo store full", http.StatusConflict)
+			return
+		}
+		p.next++
+		id = p.next
+	}
+	p.items[id] = item{ID: id, Title: title}
+	p.mu.Unlock()
+	p.redirect(w, r, "__modname__.show", strconv.Itoa(id))
+}
+
+// Destroy removes the requested item.
+func (p *Page) Destroy(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.Atoi(r.PathValue("id"))
+	p.mu.Lock()
+	_, ok := p.items[id]
+	delete(p.items, id)
+	p.mu.Unlock()
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	p.redirect(w, r, "__modname__.index")
+}
+
+func (p *Page) redirect(w http.ResponseWriter, r *http.Request, name string, args ...string) {
+	target, err := p.router.URL(name, args...)
+	if err != nil {
+		p.app.Error(w, r, err)
+		return
+	}
+	http.Redirect(w, r, target, http.StatusSeeOther)
+}

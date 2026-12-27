@@ -212,16 +212,17 @@ capabilities/
                    internal/di/storage_provider.go (stable Loom seam), README
   inertia/         kind: add    -> React 19 + Inertia v3 frontend, requires http,
                    exclusiveGroup "frontend" (mutually exclusive with web)
-    capability.json pages: home@0.1.1
+    capability.json pages: home@0.2.0
     config/         inertia.ssr typed settings, configfields/configenv and YAML marker patches
     files/         internal/inertiaapp (App, Render/RenderStatus/NotFound/Error,
                    per-request shared props seam, root document template seam,
                    two SSR/fallback managers, validating SSR transport),
+                   internal/inertiassr (embedded bundle and Bun process manager),
                    internal/web (embedded client assets + Inertia not-found hook),
                    internal/pages/home (shipped page group seam),
                    web/ (React app, DefaultLayout, Home/NotFound/Error pages,
                    Vite config with the single-file SSR plugin, runtime Bun listener and dev proxy,
-                   check-ssr-bundle script, package.json, inertia.html),
+                   check-ssr-bundle script, package.json, inertia.html, generated routes.ts),
                    Makefile / gitignore / go.mod snippets, README
 
 modules/           per-name    -> `weld add module <name>` payload (not a capability)
@@ -621,7 +622,9 @@ unknown browser navigations render the `NotFound` Inertia page with status 404,
 while `/api/`, non-HTML requests and static-resource paths keep a plain 404.
 The Vite client build is embedded under `internal/web/dist` (manifest entry
 `inertia.html`); `weld build` runs `build:client`, `build:ssr` and
-`check:ssr-bundle` and places the single-file SSR bundle at `<output>/ssr/app.js`.
+`check:ssr-bundle`, which stages the verified renderer at `internal/inertiassr/dist/app.js`
+for embedding. The HTTP graph brackets the server with the managed Bun lifecycle;
+external SSR and Vite sessions bypass the child process.
 The `web` and `inertia` descriptors both declare `exclusiveGroup: "frontend"`;
 the planner refuses to install one beside the other or in the same request.
 
@@ -677,17 +680,22 @@ The module is recorded in `weld.json`'s `modules` list, not the capability list.
 business module: `internal/pages/<name>` holds a `Page` type, a `NewPage`
 constructor injected by Loom and a `Register(*httpx.Router)` method, while
 `web/src/pages/<Title>/Index.tsx` is the React component Go renders by the name
-`<Title>/Index` (`import.meta.glob` resolves it in `web/src/app.tsx`). The page
-files are recorded in `weld.json` under `page:<name>` with the seam role and
-recorded in the manifest's `pages` list, so the Loom graph mounts them from the
-manifest with no per-capability special case and no later add or upgrade
-rewrites them. Pages inject services through Loom (`NewPage(app, service)`) and
-read data from the service, never by calling the app's own `/api` over HTTP.
-`--adopt` registers a hand-written package whose `CheckPageContract` passes
-(type `Page`, `NewPage`, method `Register`) without writing any file.
+`<Title>/Index` (`import.meta.glob` resolves it in `web/src/app.tsx`). Routes are
+named with `httpx.Name`; `weld routes generate` (also run by build/dev) writes
+typed helpers to `web/src/routes.ts`, which is generated outside `weld.json` and
+protected from overwriting local edits. `weld add page <name> --crud` uses the
+descriptor's `crud` file set to scaffold a temporary in-memory resource example
+with list/create/show/edit/update/delete routes and forms. The page files are
+recorded in `weld.json` under `page:<name>` with the seam role and recorded in
+the manifest's `pages` list, so the Loom graph mounts them from the manifest
+with no per-capability special case and no later add or upgrade rewrites them.
+Pages inject services through Loom (`NewPage(app, service)`) and read data from
+the service, never by calling the app's own `/api` over HTTP. `--adopt` registers
+a hand-written package whose `CheckPageContract` passes (type `Page`, `NewPage`,
+method `Register`) without writing any file.
 
 Capability descriptors may also ship pages: `inertia` lists
-`"pages": [{"name": "home", "version": "0.1.0"}]` beside its `files`, and the
+`"pages": [{"name": "home", "version": "0.2.0"}]` beside its `files`, and the
 planner records them on install like `weld add page home` would. The
 `exclusiveGroup` field on a capability descriptor is validated (non-empty, no
 whitespace) and drives the planner's conflict check for every group, so the

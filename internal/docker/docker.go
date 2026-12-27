@@ -85,12 +85,8 @@ func Files(dir string, cfg *projectcfg.Config, web, http bool) (map[string]strin
 // init after adding a frontend; existing files remain user-owned and are never
 // silently replaced.
 //
-// An Inertia project builds both frontend outputs in the web stage (the client
-// build Go embeds and the single-file SSR bundle) and declares a second,
-// separately built image stage named "ssr" (docker build --target ssr) so the
-// Bun SSR runtime stays an independent service rather than a second process in
-// the Go container. The default final stage is the Go binary, which serves the
-// pages client-side when INERTIA_SSR_URL is unset.
+// Inertia embeds both frontend outputs. Its application image contains Bun
+// for managed SSR and the optional ssr target supports independent deployment.
 func FilesWithFrontend(dir string, cfg *projectcfg.Config, kind project.FrontendKind, http bool) (map[string]string, error) {
 	raw, err := os.ReadFile(filepath.Join(dir, "go.mod"))
 	if err != nil {
@@ -138,11 +134,6 @@ func FilesWithFrontend(dir string, cfg *projectcfg.Config, kind project.Frontend
 		}
 		b.WriteString("FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS web\nWORKDIR /src\nCOPY . .\n")
 		fmt.Fprintf(&b, "WORKDIR %q\n", "/src/"+webDir)
-		if inertia {
-			// Older inertia templates baked the host into the bundle. Keep this
-			// for them as well as setting the runtime value below.
-			b.WriteString("ENV INERTIA_SSR_HOST=0.0.0.0\n")
-		}
 		switch pm {
 		case "pnpm":
 			if inertia {
@@ -167,19 +158,23 @@ func FilesWithFrontend(dir string, cfg *projectcfg.Config, kind project.Frontend
 	fmt.Fprintf(&b, "FROM --platform=$BUILDPLATFORM golang:%s-bookworm AS build\nWORKDIR /src\nCOPY go.mod go.sum ./\nRUN --mount=type=cache,target=/go/pkg/mod go mod download\nCOPY . .\n", goVersion)
 	if webEnabled {
 		b.WriteString("COPY --from=web /src/internal/web/dist ./internal/web/dist\n")
+		if inertia {
+			b.WriteString("COPY --from=web /src/internal/inertiassr/dist/app.js ./internal/inertiassr/dist/app.js\n")
+		}
 	}
 	b.WriteString("ARG TARGETOS\nARG TARGETARCH\nARG TARGETVARIANT\nARG BUILD_TAGS\nARG BUILD_LDFLAGS\nARG CGO_ENABLED=0\nRUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \\\n    GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} GOARM=${TARGETVARIANT#v} CGO_ENABLED=$CGO_ENABLED \\\n    go build -trimpath -tags \"$BUILD_TAGS\" -ldflags \"$BUILD_LDFLAGS\" -o /out/app .\n\n")
 	if inertia && webEnabled {
-		// The SSR image is independent of the Go runtime: build it with
-		// `docker build --target ssr`, put both containers on an internal network
-		// and set INERTIA_SSR_URL=http://<ssr container>:13714/render on the app.
-		// It stays an intermediate stage so the default final image remains the Go
-		// binary (serving client-side pages unless INERTIA_SSR_URL is set).
+		// Optional independent service for mode: external.
 		b.WriteString("FROM oven/bun:1-alpine AS ssr\nWORKDIR /app\nENV INERTIA_SSR_HOST=0.0.0.0\n")
 		fmt.Fprintf(&b, "COPY --from=web /src/%s/dist-ssr/app.js ./ssr/app.js\n", webDir)
 		b.WriteString("# Optional Inertia SSR service: bun ./ssr/app.js (POST /render on :13714).\n# Never publish this port; the Go container reaches it on an internal network.\nEXPOSE 13714\nENTRYPOINT [\"bun\", \"ssr/app.js\"]\n\n")
 	}
-	b.WriteString("FROM gcr.io/distroless/static-debian12:nonroot\nWORKDIR /app\nCOPY --from=build /out/app /app/app\n")
+	if inertia {
+		b.WriteString("FROM oven/bun:1-slim\nUSER bun\n")
+	} else {
+		b.WriteString("FROM gcr.io/distroless/static-debian12:nonroot\n")
+	}
+	b.WriteString("WORKDIR /app\nCOPY --from=build /out/app /app/app\n")
 	if http {
 		b.WriteString("EXPOSE 8080\n")
 	}

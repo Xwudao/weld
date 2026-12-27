@@ -27,6 +27,7 @@ var pageNamePattern = regexp.MustCompile(`^[a-z][a-z0-9]*$`)
 var reservedPageNames = map[string]string{
 	"api":    "the API namespace is reserved for business modules",
 	"assets": "the static asset directory is reserved by the frontend build",
+	"route":  "route is the generated TypeScript URL helper",
 }
 
 // ValidatePageName reports why a page-group name is unusable. A usable name is a
@@ -85,6 +86,9 @@ func AddPage(req Request, name string) (*Result, error) {
 	if err := ValidatePageName(name); err != nil {
 		return nil, err
 	}
+	if req.PageCRUD && (name == "home" || req.Adopt) {
+		return nil, fmt.Errorf("--crud cannot be used with --adopt or the built-in home page")
+	}
 	manifest, err := project.Load(req.Dir)
 	if err != nil {
 		return nil, err
@@ -92,6 +96,11 @@ func AddPage(req Request, name string) (*Result, error) {
 
 	result := &Result{Dir: req.Dir}
 	if manifest.HasPage(name) {
+		for _, page := range manifest.Pages {
+			if page.Name == name && req.PageCRUD && !page.CRUD {
+				return nil, fmt.Errorf("page %q already exists; --crud cannot overwrite its handlers", name)
+			}
+		}
 		result.Notes = alreadyInstalledPageNotes(req.Dir, manifest, name)
 		return result, nil
 	}
@@ -158,7 +167,12 @@ func AddPage(req Request, name string) (*Result, error) {
 		Mod:      name,
 		ModTitle: template.ExportName(name),
 	}
-	for _, file := range pageTemplate.Files {
+	files := pageTemplate.Files
+	if req.PageCRUD {
+		files = pageTemplate.CRUD
+		result.Notes = append(result.Notes, "CRUD example uses temporary in-memory records; replace the store and add authorization before production")
+	}
+	for _, file := range files {
 		if req.Adopt {
 			break
 		}
@@ -179,7 +193,7 @@ func AddPage(req Request, name string) (*Result, error) {
 		}
 	}
 
-	manifest.AddPage(project.PageRef{Name: name, Version: pageTemplate.Version})
+	manifest.AddPage(project.PageRef{Name: name, Version: pageTemplate.Version, CRUD: req.PageCRUD})
 	if err := p.finish(); err != nil {
 		return nil, err
 	}

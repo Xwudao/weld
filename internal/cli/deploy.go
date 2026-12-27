@@ -96,6 +96,11 @@ func runDeploy(cmd *cobra.Command, args []string) error {
 
 	// --artifact names the file and skips the build. Otherwise the default is
 	// a build for the deploy target; --no-build reuses an earlier one.
+	if artifact == "" && !noBuild {
+		if err := syncPageRoutes(dir, frontend, dryRun, stdout); err != nil {
+			return err
+		}
+	}
 	local := ""
 	switch {
 	case artifact != "":
@@ -143,11 +148,6 @@ func runDeploy(cmd *cobra.Command, args []string) error {
 		fmt.Fprintf(stdout, "uploaded %s to %s:%s\n", result.Artifact, deployCfg.Host, result.RemotePath)
 	}
 	fmt.Fprintf(stdout, "ran %s on %s\n", deployCfg.RemoteScript, deployCfg.Host)
-	if frontend == project.FrontendInertia {
-		// A deploy publishes one artifact (the binary). The SSR bundle is a second
-		// artifact with its own runtime, so say so instead of implying it shipped.
-		fmt.Fprintf(stdout, "note: the Inertia SSR bundle (%s/ssr/app.js) is not part of the uploaded binary; deploy it separately (see docs/inertia.md) and configure inertia.ssr in config.yml or INERTIA_SSR_URL to enable SSR\n", cfg.Output())
-	}
 	return nil
 }
 
@@ -177,7 +177,7 @@ func buildForDeploy(dir, name string, frontend project.FrontendKind, cfg *projec
 		fmt.Fprintf(stdout, "built %s\n", binary)
 	}
 	if result.SSRBundle != "" {
-		fmt.Fprintf(stdout, "Built Inertia SSR bundle: %s\n", result.SSRBundle)
+		fmt.Fprintf(stdout, "Embedded Inertia SSR bundle: %s\n", result.SSRBundle)
 	}
 	return filepath.Join(dir, result.Binaries[0]), nil
 }

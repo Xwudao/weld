@@ -1,0 +1,63 @@
+package httpx
+
+import (
+	"fmt"
+	"net/url"
+	"regexp"
+	"strings"
+)
+
+var routeName = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)*$`)
+
+// Name assigns a unique reverse-routing key, independently of Operation.
+func Name(name string) Option {
+	return func(e *endpoint) {
+		if e.name != "" || !routeName.MatchString(name) {
+			panic("httpx: expected one valid route name")
+		}
+		e.name = name
+	}
+}
+
+// URL builds a relative path. Supply one value per wildcard in pattern order.
+// A final {path...} value may contain slashes; ordinary values are one segment.
+func (r *Router) URL(name string, values ...string) (string, error) {
+	r.routes.mu.Lock()
+	pattern, ok := r.routes.named[name]
+	r.routes.mu.Unlock()
+	if !ok {
+		return "", fmt.Errorf("httpx: unknown route %q", name)
+	}
+	if !strings.HasPrefix(pattern, "/") || strings.HasPrefix(pattern, "//") {
+		return "", fmt.Errorf("httpx: route %q is not a local path", name)
+	}
+	parts := strings.Split(pattern, "/")
+	for i, part := range parts {
+		if part == "{$}" {
+			parts[i] = ""
+			continue
+		}
+		if !strings.HasPrefix(part, "{") {
+			continue
+		}
+		if len(values) == 0 {
+			return "", fmt.Errorf("httpx: missing parameter %s for %q", part, name)
+		}
+		segments := []string{values[0]}
+		if strings.HasSuffix(part, "...}") {
+			segments = strings.Split(values[0], "/")
+		}
+		values = values[1:]
+		for j, s := range segments {
+			if s == "" || s == "." || s == ".." {
+				return "", fmt.Errorf("httpx: invalid parameter %s for %q", part, name)
+			}
+			segments[j] = strings.ReplaceAll(url.QueryEscape(s), "+", "%20")
+		}
+		parts[i] = strings.Join(segments, "/")
+	}
+	if len(values) > 0 {
+		return "", fmt.Errorf("httpx: too many parameters for %q", name)
+	}
+	return strings.Join(parts, "/"), nil
+}

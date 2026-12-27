@@ -74,7 +74,10 @@ func TestShippedPagesLoad(t *testing.T) {
 	if len(pages.Files) == 0 {
 		t.Fatal("pages template has no files")
 	}
-	for _, file := range pages.Files {
+	if len(pages.CRUD) == 0 {
+		t.Fatal("pages template has no CRUD files")
+	}
+	for _, file := range append(append([]ModuleFile{}, pages.Files...), pages.CRUD...) {
 		content, err := pages.ReadFile(file)
 		if err != nil {
 			t.Errorf("read %s: %v", file.Path, err)

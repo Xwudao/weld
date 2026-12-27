@@ -52,6 +52,7 @@ func writeInertiaFiles(t *testing.T, dir string) {
 		"internal/pages/home/page.go",
 		"internal/web/dist/.vite/manifest.json",
 		"web/dist-ssr/app.js",
+		"internal/inertiassr/dist/app.js",
 	) {
 		full := filepath.Join(dir, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
@@ -152,6 +153,14 @@ func TestInertiaDoctorUsesConfigAndRedactsEndpoint(t *testing.T) {
 	findings := runInertiaCheck(t, dir, inertiaManifest(), "http://ssr:13902/render?key=sentinel", false)
 	if levelOf(findings, "inertia ssr endpoint") != LevelOK || strings.Contains(fmt.Sprint(findings), "sentinel") {
 		t.Fatal("endpoint override or redaction failed")
+	}
+}
+
+func TestDoctorManagedRuntimeOverrides(t *testing.T) {
+	env := map[string]string{"INERTIA_SSR_ENABLED": "true", "INERTIA_SSR_BUN": "custom-bun"}
+	enabled, local, bun, err := inertiaSSRMode(t.TempDir(), func(key string) (string, bool) { v, ok := env[key]; return v, ok })
+	if err != nil || !enabled || !local || bun != "custom-bun" {
+		t.Fatal("managed runtime override not respected")
 	}
 }
 

@@ -37,6 +37,31 @@ func TestValidatePageName(t *testing.T) {
 	}
 }
 
+func TestAddPageCRUD(t *testing.T) {
+	t.Parallel()
+	dir := create(t, t.TempDir())
+	add(t, dir, "inertia")
+	req := Request{Dir: dir, Catalog: newCatalog(), PageCRUD: true}
+	result, err := AddPage(req, "article")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := result.Apply(); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := AddPage(req, "article"); err != nil || len(again.Operations) != 0 {
+		t.Fatal("CRUD not idempotent")
+	}
+	addPage(t, dir, "other", false)
+	if _, err := AddPage(req, "other"); err == nil {
+		t.Fatal("overwrote existing index page")
+	}
+	gofmtCheck(t, dir)
+	if !buildAndTestGeneratedProject(t, dir) {
+		t.Skip("generated project dependencies unavailable")
+	}
+}
+
 func TestAddPageRequiresInertia(t *testing.T) {
 	t.Parallel()
 	dir := create(t, t.TempDir())
@@ -108,7 +133,7 @@ func TestAddPageWithDependenciesInstallsInertiaAndPage(t *testing.T) {
 		}
 	}
 	manifest := mustLoad(t, dir)
-	if !manifest.HasPage("articles") || manifest.PageVersion("articles") != "0.1.1" {
+	if !manifest.HasPage("articles") || manifest.PageVersion("articles") != "0.2.0" {
 		t.Fatalf("page not recorded: %+v", manifest.Pages)
 	}
 	entry, ok := manifest.FileEntry("internal/pages/articles/page.go")

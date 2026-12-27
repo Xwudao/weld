@@ -95,7 +95,7 @@ runtime. Template changes and the CLI are tested and released together.
 weld new <name> [--module path] [--with capability,...] [--dir dir] [--dry-run]
 weld add <capability> [capability...] [--dir dir] [--dry-run]
 weld add module <name> [--command] [--adopt] [--dir dir] [--dry-run]
-weld add page <name> [--adopt] [--with-dependencies] [--dir dir] [--dry-run]
+weld add page <name> [--crud | --adopt] [--with-dependencies] [--dir dir] [--dry-run]
 weld remove module <name> [--delete-source] [--dir dir] [--dry-run]
 weld add crud <name> [field:type...] [--with-dependencies] [--dir dir] [--dry-run]
 weld add command <name> [--dir dir] [--dry-run]
@@ -110,6 +110,7 @@ weld upgrade [capability...] [--check] [--prune] [--json] [--verify vet|build|no
 weld upgrade resolve [path...] [--all] [--dir dir] [--dry-run]
 weld gen [enum|loom|sqlc] [--dir dir] [--dry-run]
 weld routes [--json] [--dir dir]
+weld routes generate [--check] [--dir dir] [--dry-run]
 weld dev [--dir dir]
 weld build [--docker] [--image tag] [--dockerfile path] [--platform os/arch] [--dir dir] [--dry-run]
 weld docker init [--dir dir] [--dry-run]
@@ -177,8 +178,8 @@ on each restart; the normal `dev.pre` / `dev.post` hooks still wrap the session.
 then cross-compiles the Go binary for every configured target. It is the
 release path; `make build` stays available as the self-contained, no-weld
 fallback. `weld build --dry-run` lists the build steps and hooks without running
-them or changing artifacts. Inertia builds type-check the frontend and publish
-a separate SSR bundle. Only `weld dev` opts into Vite; standalone binaries
+them or changing artifacts. Inertia builds type-check the frontend and embed
+both the client assets and the verified SSR bundle in the Go binary. Only `weld dev` opts into Vite; standalone binaries
 use embedded assets even with the default local configuration.
 
 `build.env` in `weld.yml` injects environment into the frontend install and
@@ -379,11 +380,12 @@ Capabilities:
   request, and fingerprinted assets cached immutably while the shell is
   revalidated. Requires pnpm and Node.js 20.19+ or 22.12+ (Vite 8).
 - `inertia` (add) — React 19 + Inertia v3 pages rendered by Go (`internal/inertiaapp`)
-  with a Vite client build embedded in the binary and an optional, separately run
-  Bun SSR service. Go and Bun read `inertia.ssr` from the same `config.yml`.
-  Set `enabled: true`, assign each project a different `port` (default 13714),
-  and start `bun bin/ssr/app.js` beside the Go service. Changes take effect
-  on restart without rebuilding. `INERTIA_SSR_URL` overrides the Go destination.
+  with Vite client assets and a verified SSR bundle embedded in the binary.
+  By default React renders in the browser. To enable SSR, install Bun on the
+  target host and set `inertia.ssr.enabled: true` in `config.yml`. Start only
+  the Go server: it runs the bundle through Bun on a private automatic port,
+  retries after a crash and falls back to CSR while Bun is unavailable.
+  Use `mode: external` or `INERTIA_SSR_URL` for an independent renderer.
   Page groups live under `internal/pages/<name>`
   and `web/src/pages/<Title>/` and are added with `weld add page <name>`. It shares
   the frontend exclusive group with `web`: the two are mutually exclusive and `weld add`
@@ -516,8 +518,12 @@ also generates a root command group backed by the module's own `Service` (see
 the regenerated Loom graph at `/<name>` and rendered as `<Title>/Index`. It
 requires `inertia` (and its `http` chain); a missing capability is an error
 unless `--with-dependencies` is given. The page package injects business services
-through Loom and never calls the app's own JSON API. `--adopt` registers an
-existing hand-written package instead of generating one. See
+through Loom and never calls the app's own JSON API. Routes are named with
+`httpx.Name`; `weld routes generate` creates `web/src/routes.ts` with typed URL
+helpers such as `article.show(42)`. `--crud` generates a runnable in-memory
+resource example (list, create, show, edit, update, delete); it is a starter,
+not a persistent store, and cannot be combined with `--adopt`. `--adopt`
+registers an existing hand-written package instead of generating one. See
 [docs/inertia.md](docs/inertia.md).
 
 `weld add command <name>` is likewise separate from the capability set: it
@@ -1621,30 +1627,41 @@ user file that happens to share the name is never clobbered. Use a pointer
 
 ## `weld routes`
 
-`weld routes` prints the HTTP routes the installed business modules register:
+`weld routes` prints the HTTP routes registered by installed business modules
+and Inertia page groups:
 
 ```text
-METHOD  PATH                      POLICIES  MODULE   OPERATION
-GET     /api/catalog              -         catalog  catalog_index
-POST    /api/catalog/admin/items  admin     catalog  catalog_create_item
-GET     /api/catalog/greet        -         catalog  catalog_greet
-GET     /api/catalog/health       -         catalog  -
+METHOD  PATH                      POLICIES  MODULE   OPERATION            NAME
+GET     /api/catalog              -         catalog  catalog_index        -
+POST    /api/catalog/admin/items  admin     catalog  catalog_create_item  -
+GET     /article/{id}             -         article  -                    article.show
+GET     /{$}                      -         home     -                    home.index
 ```
 
 It reads the source the way `weld http export` does: each module's `Register`
 is type-checked and its typed (`httpx.Get`, `httpx.Post`, ...) and raw
 (`Router.Get`, `Router.Raw`, `Router.Handle`, ...) registrations are resolved to
 the full mount path (`internal/httpserver.ModulePrefix` plus any `Group`), the
-named policies (`Require`, `httpx.Policy`, `httpx.Open`) and the
-`httpx.Operation` ID. No constructor runs, so it needs no `config.yml`,
-database or network service, only source that type-checks.
+named policies (`Require`, `httpx.Policy`, `httpx.Open`), the
+`httpx.Operation` ID and the `httpx.Name` route name. Inertia page registrations
+are read from source with the same path, policy and name rules. No constructor
+runs, so it needs no `config.yml`, database or network service, only source
+that type-checks.
 
 It is honest about its limits. A registration whose router, method or path is
 not static, and a module whose `Register` is not straight-line code, is listed
 under "Not read statically" instead of being guessed. Routes mounted outside a
-module's `Register` are not visible; the `web` capability's SPA is one `GET /`
-row. `--json` prints the same table for scripts. The running server logs its
-exact table at startup when `environment` is local or development.
+module's `Register` are not visible to module extraction; Inertia page routes
+are read from each page's `Register` method, while `web` reports its SPA mount as
+one `GET /` row. `--json` prints the same table for scripts. The running server
+logs its exact table at startup when `environment` is local or development.
+
+`weld routes generate` writes `web/src/routes.ts` for named Inertia routes. The
+file is generated outside `weld.json` and can be committed. `--check` reports a
+missing or stale file without writing; `--dry-run` plans the write. It refuses
+local edits instead of overwriting them. `weld build`, `weld dev`, `weld deploy`
+and `weld release` refresh the helpers automatically. See
+[docs/inertia.md](docs/inertia.md#named-routes-and-the-typescript-helper).
 
 ## Typed HTTP clients between projects (preview)
 

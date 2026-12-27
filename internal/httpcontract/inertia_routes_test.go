@@ -9,8 +9,9 @@ import (
 	"github.com/Xwudao/weld/internal/project"
 )
 
-// TestListRoutesKeepsInertiaPagesOutOfTheJSONContract proves page routes are
-// never exported as API operations, while ordinary module routes still are.
+// TestListRoutesKeepsInertiaPageCapabilityOutOfTheJSONContract proves page
+// routes are read as page routes, never as JSON API operations of the inertia
+// or web capability, while ordinary module routes still are.
 func TestListRoutesKeepsInertiaPagesOutOfTheJSONContract(t *testing.T) {
 	t.Parallel()
 	dir := routeFixture(t, "http", "inertia")
@@ -48,7 +49,6 @@ func TestListRoutesKeepsInertiaPagesOutOfTheJSONContract(t *testing.T) {
 	}
 	unread := strings.Join(table.Unread, "\n")
 	for _, want := range []string{
-		"inertia: Inertia pages are HTML responses",
 		"internal/pages/home",
 		"internal/pages/articles",
 	} {

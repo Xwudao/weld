@@ -62,6 +62,23 @@ try {
   run('new', 'demo', '--module', 'example.com/demo')
   run('add', 'page', 'home', '--with-dependencies')
   run('add', 'page', 'about')
+  run('add', 'page', 'article', '--crud')
+  run('routes', 'generate', '--check')
+  file('web/src/routes.test.ts', `import { article, home, route } from '@/routes'
+article.show(42)
+route('article.show', 'a/b')
+home.index()
+// @ts-expect-error missing path argument
+article.show()
+// @ts-expect-error no extra arguments
+home.index(42)
+// @ts-expect-error incorrect type
+article.show(true)
+// @ts-expect-error unknown route
+route('article.missing')
+// @ts-expect-error wrong arity
+route('article.show')
+`)
   // An adopted fixture exercises real visits and form responses without
   // adding test-only routes or a browser dependency to the shipped starter.
   file('internal/pages/probe/page.go', `package probe
@@ -122,21 +139,70 @@ export default function Probe() {
     assert.equal(await page.evaluate(() => window.noReload), true)
     assert.deepEqual(errors, [])
   }
+  async function resource(base) {
+    await page.goto(base + '/article')
+    await page.getByText('Create Article').click()
+    await page.waitForURL(base + '/article/create')
+    await page.getByText('Save').click()
+    await page.getByRole('alert').waitFor()
+    await page.getByLabel('Title').fill('New article')
+    await page.getByText('Save').click()
+    await page.waitForURL(/\/article\/\d+$/)
+    await page.getByRole('heading', { name: 'New article' }).waitFor()
+    await page.getByText('Edit').click()
+    await page.getByLabel('Title').fill('Revised article')
+    await page.getByText('Save').click()
+    await page.getByRole('heading', { name: 'Revised article' }).waitFor()
+    await page.getByText('Delete').click()
+    await page.waitForURL(base + '/article')
+    await page.getByText('No records yet.').waitFor()
+    assert.deepEqual(errors, [])
+  }
   let go = start('./bin/demo', [])
   await ready(origin, go)
   await visit(origin, false)
   await stop(go)
-  // Change both ends after building. Nothing should bind the default port.
-  const yaml = `inertia:\n  ssr:\n    enabled: true\n    host: 127.0.0.1\n    port: ${ssrPort}\n    timeout: 2s\n`
+  assert(!existsSync(join(cwd, 'bin/ssr')))
+  // Managed SSR works from the executable alone, even after removing the
+  // staged bundle. A missing runtime must leave a usable CSR app.
+  rmSync(join(cwd, 'internal/inertiassr/dist/app.js'))
+  file('config.yml', 'inertia:\n  ssr:\n    enabled: true\n')
+  go = start('./bin/demo', [], { INERTIA_SSR_BUN: join(root, 'missing-bun') })
+  await ready(origin, go)
+  await visit(origin, false)
+  await stop(go)
+  go = start('./bin/demo', [])
+  await ready(origin, go)
+  await visit(origin, true)
+  await resource(origin)
+  if (process.platform !== 'win32') {
+    const childPID = () => Number(execFileSync('pgrep', ['-P', String(go.pid)], { encoding: 'utf8' }).trim())
+    const pid = childPID()
+    assert(Number.isSafeInteger(pid) && pid > 1)
+    process.kill(pid, 'SIGKILL')
+    const rendered = async () => (await (await fetch(origin + '/probe')).text()).includes('data-server-rendered="true"')
+    assert.equal(await rendered(), false)
+    for (let i = 0; i < 80 && !(await rendered()); i++) await sleep(100)
+    await visit(origin, true)
+    const replacement = childPID()
+    assert.notEqual(replacement, pid)
+    await stop(go)
+    assert.throws(() => process.kill(replacement, 0), { code: 'ESRCH' })
+  } else {
+    await stop(go)
+  }
+  // External mode keeps the same independent renderer as before.
+  const yaml = `inertia:\n  ssr:\n    enabled: true\n    mode: external\n    host: 127.0.0.1\n    port: ${ssrPort}\n    timeout: 2s\n`
   file('config.yml', yaml)
-  let bun = start('bun', ['bin/ssr/app.js'])
+  const bundle = 'web/dist-ssr/app.js'
+  let bun = start('bun', [bundle])
   await ready(ssr + '/health', bun)
   go = start('./bin/demo', [])
   await ready(origin, go)
   await visit(origin, true)
   await stop(bun)
   await visit(origin, false)
-  bun = start('bun', ['bin/ssr/app.js'])
+  bun = start('bun', [bundle])
   await ready(ssr + '/health', bun)
   await visit(origin, true)
   await stop(go)
@@ -145,7 +211,7 @@ export default function Probe() {
   const otherPort = await port()
   const other = 'http://127.0.0.1:' + otherPort
   file('alternate.yml', yaml)
-  const second = start('bun', ['bin/ssr/app.js', '--config', 'alternate.yml'], { INERTIA_SSR_PORT: String(otherPort) })
+  const second = start('bun', [bundle, '--config', 'alternate.yml'], { INERTIA_SSR_PORT: String(otherPort) })
   await ready(other + '/health', second)
   assert.equal((await fetch(ssr + '/health')).status, 200)
   await stop(bun)
@@ -158,6 +224,7 @@ export default function Probe() {
   await ready(origin, dev)
   await ready(vite + '/@vite/client', dev)
   await visit(vite, true)
+  await resource(vite)
   for (const method of ['PUT', 'PATCH', 'DELETE']) {
     const res = await fetch(vite + '/probe', { method, headers: { 'X-Inertia': 'true' } })
     assert.equal(res.status, 204, method)
