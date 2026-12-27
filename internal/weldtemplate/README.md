@@ -106,7 +106,9 @@ Two consequences for capability authors:
   dropped code.
 - **A changed patch snippet is not re-applied.** A snippet already present in a
   region keeps its sentinel and is left as it is; the shared file moves forward
-  through the payload skeleton. Snippet upgrades are a known limitation, so ship
+  through the payload skeleton. The sentinel's version is informational and is
+  not compared as a missing snippet line, so a version bump alone reports no
+  advisory. Snippet upgrades are a known limitation, so ship
   a config change that matters for existing projects as an advisory-shaped change
   (documented in the capability README) rather than relying on the region.
 

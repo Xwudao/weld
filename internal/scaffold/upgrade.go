@@ -803,7 +803,10 @@ func (p *planner) patchAdvisory(capability *template.Capability, patch template.
 // missingSnippetLines returns the non-blank snippet lines the region does not
 // contain, compared without indentation. A YAML line is compared by its key,
 // because a project sets its own values in config.yml and that is not a
-// missing line.
+// missing line. The per-capability installed sentinel is metadata, not content:
+// its version moves whenever the capability does, while the region's sentinel
+// stays at the version that wrote it, so comparing it would report every
+// version bump as a missing snippet line.
 func missingSnippetLines(file string, snippet []byte, region []string) []string {
 	yaml := strings.HasSuffix(file, ".yml") || strings.HasSuffix(file, ".yaml")
 	normalize := func(line string) string {
@@ -821,7 +824,7 @@ func missingSnippetLines(file string, snippet []byte, region []string) []string 
 	}
 	var missing []string
 	for _, line := range strings.Split(string(snippet), "\n") {
-		if strings.TrimSpace(line) == "" {
+		if strings.TrimSpace(line) == "" || installedSentinel(line) {
 			continue
 		}
 		if !have[normalize(line)] {
@@ -829,6 +832,21 @@ func missingSnippetLines(file string, snippet []byte, region []string) []string 
 		}
 	}
 	return missing
+}
+
+// installedSentinel reports whether line is a weld:<capability>:installed
+// sentinel comment. The version after it is informational and does not make
+// the sentinel a snippet line the project has to add again.
+func installedSentinel(line string) bool {
+	trimmed := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), "#/"))
+	fields := strings.Fields(trimmed)
+	if len(fields) == 0 {
+		return false
+	}
+	token := fields[0]
+	return strings.HasPrefix(token, "weld:") &&
+		strings.HasSuffix(token, ":installed") &&
+		len(token) > len("weld::installed")
 }
 
 // upgradeCandidate decides what an upgrade may write for one payload file.

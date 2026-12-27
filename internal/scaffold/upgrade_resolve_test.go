@@ -372,3 +372,55 @@ func TestResolveAcceptsAFileThatAlreadyHoldsTheShippedVersion(t *testing.T) {
 		t.Fatal("the baseline is not the shipped version")
 	}
 }
+
+// TestUpgradeIgnoresTheSentinelVersionInASnippet proves a capability version
+// bump that leaves its patch snippets otherwise unchanged does not report the
+// region's older weld:<capability>:installed version as a missing snippet line.
+// The sentinel is marker metadata; the region is not asked to duplicate it.
+func TestUpgradeIgnoresTheSentinelVersionInASnippet(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	dir := create(t, root)
+	add(t, dir, "inertia")
+
+	// Stand in for the same project installed by an older weld: every inertia
+	// sentinel in the shared files records the version that wrote it.
+	current := capabilityVersion(t, "inertia")
+	for _, path := range []string{
+		".gitignore",
+		"Makefile",
+		"config.example.yml",
+		"config.yml",
+		"internal/config/config.go",
+	} {
+		full := filepath.Join(dir, path)
+		content := readFile(t, full)
+		older := strings.ReplaceAll(content, "weld:inertia:installed "+current, "weld:inertia:installed 0.5.0")
+		older = strings.ReplaceAll(older, "weld:web:installed "+current, "weld:web:installed 0.5.0")
+		if older != content {
+			writeProjectFile(t, dir, path, older)
+			manifest := mustLoad(t, dir)
+			entry, _ := manifest.FileEntry(path)
+			manifest.SetFile(path, entry.Capability, entry.Role, []byte(older))
+			writeManifestFile(t, dir, manifest)
+		}
+	}
+	downgrade(t, dir, "inertia", "0.5.0")
+
+	result := upgrade(t, dir, []string{"inertia"}, false)
+	if !result.Behind() {
+		t.Fatal("upgrade did not move inertia forward")
+	}
+	for _, advisory := range result.Advisories {
+		if advisory.Reason == ReasonPatch {
+			t.Fatalf("version-only sentinel change reported as a patch advisory: %+v", advisory)
+		}
+	}
+	if err := result.Apply(); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if again := upgrade(t, dir, nil, false); !again.UpToDate() {
+		t.Fatalf("project is not up to date after a sentinel-only bump: advisories=%+v pending=%+v",
+			again.Advisories, mustLoad(t, dir).Pending)
+	}
+}

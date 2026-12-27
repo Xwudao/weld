@@ -802,8 +802,10 @@ today for the same capabilities, with the project's own work kept. Weld writes
 everything it owns; everything else becomes an **advisory** — a seam whose
 shipped version moved, a payload file you changed, a deleted or retired file, or
 a marker region that lacks lines of a newer snippet (a new configuration key,
-Makefile target or ignore rule; snippets are never re-applied, and a YAML line is
-compared by key, so your own values are not reported). Each advisory carries what
+Makefile target or ignore rule; snippets are never re-applied, a YAML line is
+compared by key, so your own values are not reported, and the
+`weld:<capability>:installed` sentinel is metadata rather than a missing line
+when only its version moves). Each advisory carries what
 is needed to fold it in without losing an edit:
 
 | field | meaning |
@@ -864,7 +866,9 @@ requirement removed from `go.mod`, a seam whose *signature* changed — is repor
 for you to apply, because weld performs no text substitution and rewrites nothing
 you own. Marker patch snippets are not re-applied either: a shared file moves
 forward by splicing the live regions into the newer skeleton, and a region that
-lacks lines of a newer snippet is reported for you to add. A capability whose
+lacks lines of a newer snippet is reported for you to add. A sentinel's version
+is not a snippet line: the region keeps the version that first wrote it, while
+the capability version in `weld.json` records what is installed. A capability whose
 recorded version equals the catalog version is never rewritten, so an upgrade is
 deterministic and repeatable. The payloads of `weld add module`, `weld add command` and
 `weld add enum` are written once and belong to you; `weld upgrade` does not touch
