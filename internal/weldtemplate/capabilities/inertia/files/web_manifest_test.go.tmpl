@@ -1,0 +1,159 @@
+package web
+
+import (
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"testing/fstest"
+)
+
+const testManifest = `{
+  "inertia.html": {
+    "file": "assets/app-abc.js",
+    "src": "inertia.html",
+    "isEntry": true,
+    "css": ["assets/app-abc.css"],
+    "imports": ["_shared-xyz.js"]
+  },
+  "_shared-xyz.js": {
+    "file": "assets/shared-xyz.js",
+    "css": ["assets/shared-xyz.css"]
+  }
+}`
+
+func manifestFS(manifest string) fstest.MapFS {
+	return fstest.MapFS{".vite/manifest.json": {Data: []byte(manifest)}}
+}
+
+func TestEntryAssetsReadsEntryScriptAndImportedStyles(t *testing.T) {
+	scripts, styles, err := entryAssets(manifestFS(testManifest), ManifestEntry)
+	if err != nil {
+		t.Fatalf("entryAssets: %v", err)
+	}
+	if len(scripts) != 1 || scripts[0] != "/assets/app-abc.js" {
+		t.Fatalf("scripts = %v, want [/assets/app-abc.js]", scripts)
+	}
+	want := []string{"/assets/app-abc.css", "/assets/shared-xyz.css"}
+	if len(styles) != len(want) {
+		t.Fatalf("styles = %v, want %v", styles, want)
+	}
+	for i := range want {
+		if styles[i] != want[i] {
+			t.Fatalf("styles = %v, want %v (deterministic order)", styles, want)
+		}
+	}
+}
+
+func TestEntryAssetsFindsEntryBySrc(t *testing.T) {
+	manifest := `{"inertia":{"file":"assets/app.js","src":"inertia.html","isEntry":true}}`
+	scripts, _, err := entryAssets(manifestFS(manifest), ManifestEntry)
+	if err != nil {
+		t.Fatalf("entryAssets: %v", err)
+	}
+	if len(scripts) != 1 || scripts[0] != "/assets/app.js" {
+		t.Fatalf("scripts = %v, want [/assets/app.js]", scripts)
+	}
+}
+
+func TestEntryAssetsMissingManifestIsUnavailable(t *testing.T) {
+	_, _, err := entryAssets(fstest.MapFS{}, ManifestEntry)
+	if err == nil {
+		t.Fatal("expected an error for a missing manifest")
+	}
+	if !errors.Is(err, ErrAssetsUnavailable) {
+		t.Fatalf("error = %v, want ErrAssetsUnavailable", err)
+	}
+}
+
+func TestEntryAssetsMalformedManifest(t *testing.T) {
+	_, _, err := entryAssets(manifestFS("{not json"), ManifestEntry)
+	if err == nil || !strings.Contains(err.Error(), "parse Vite manifest") {
+		t.Fatalf("error = %v, want a parse error", err)
+	}
+	if errors.Is(err, ErrAssetsUnavailable) {
+		t.Fatal("a malformed manifest must not be reported as a missing build")
+	}
+}
+
+func TestEntryAssetsMissingEntry(t *testing.T) {
+	_, _, err := entryAssets(manifestFS(`{"index.html":{"file":"assets/x.js","isEntry":true}}`), ManifestEntry)
+	if err == nil || !strings.Contains(err.Error(), "has no entry") {
+		t.Fatalf("error = %v, want a missing-entry error", err)
+	}
+}
+
+func TestEntryAssetsMissingImportedChunk(t *testing.T) {
+	manifest := `{"inertia.html":{"file":"assets/app.js","isEntry":true,"imports":["_gone.js"]}}`
+	_, _, err := entryAssets(manifestFS(manifest), ManifestEntry)
+	if err == nil || !strings.Contains(err.Error(), "_gone.js") {
+		t.Fatalf("error = %v, want the missing chunk named", err)
+	}
+}
+
+func TestEntryAssetsRejectsIllegalPaths(t *testing.T) {
+	for _, bad := range []string{"", "/abs.js", "../evil.js", "assets/../../evil.js", `assets\evil.js`} {
+		chunk := map[string]any{
+			ManifestEntry: map[string]any{
+				"file":    bad,
+				"isEntry": true,
+				"css":     []string{"assets/app.css"},
+			},
+		}
+		raw, err := json.Marshal(chunk)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		if _, _, err := entryAssets(manifestFS(string(raw)), ManifestEntry); err == nil {
+			t.Errorf("asset path %q was accepted", bad)
+		}
+	}
+
+	for _, bad := range []string{"/abs.css", "../evil.css", "assets/../../evil.css"} {
+		chunk := map[string]any{
+			ManifestEntry: map[string]any{
+				"file":    "assets/app.js",
+				"isEntry": true,
+				"css":     []string{bad},
+			},
+		}
+		raw, err := json.Marshal(chunk)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		if _, _, err := entryAssets(manifestFS(string(raw)), ManifestEntry); err == nil {
+			t.Errorf("stylesheet path %q was accepted", bad)
+		}
+	}
+}
+
+func TestEntryAssetsRejectsEmptyScript(t *testing.T) {
+	manifest := `{"inertia.html":{"file":"","isEntry":true}}`
+	if _, _, err := entryAssets(manifestFS(manifest), ManifestEntry); err == nil {
+		t.Fatal("an entry with no script was accepted")
+	}
+}
+
+func TestVersionIsStableAndTracksAssetChanges(t *testing.T) {
+	first, err := versionFrom(manifestFS(testManifest))
+	if err != nil {
+		t.Fatalf("versionFrom: %v", err)
+	}
+	again, err := versionFrom(manifestFS(testManifest))
+	if err != nil {
+		t.Fatalf("versionFrom: %v", err)
+	}
+	if first != again {
+		t.Fatalf("version changed between identical builds: %q != %q", first, again)
+	}
+	changed, err := versionFrom(manifestFS(strings.ReplaceAll(testManifest, "app-abc.js", "app-def.js")))
+	if err != nil {
+		t.Fatalf("versionFrom: %v", err)
+	}
+	if changed == first {
+		t.Fatalf("version did not change when the hashed asset changed: %q", first)
+	}
+	if _, err := versionFrom(fstest.MapFS{}); !errors.Is(err, ErrAssetsUnavailable) {
+		t.Fatalf("version of a missing build: err = %v, want ErrAssetsUnavailable", err)
+	}
+}

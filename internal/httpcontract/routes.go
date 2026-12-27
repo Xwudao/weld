@@ -60,7 +60,18 @@ func ListRoutes(ctx context.Context, dir string) (*RouteTable, error) {
 	if m.HasCapability("web") {
 		table.Routes = append(table.Routes, Route{Module: "web", Method: "GET", Path: "/", Kind: "mount"})
 	}
+	if m.HasCapability("inertia") {
+		// Inertia page routes are HTML pages registered by each page group's
+		// Register(*httpx.Router), not JSON API operations: exporting them as
+		// typed client DTOs would invent an envelope they do not use, so they are
+		// reported as unread instead of guessed.
+		table.Unread = append(table.Unread, "inertia: Inertia pages are HTML responses rendered by internal/inertiaapp, not JSON API operations; page routes are not exported")
+		for _, page := range m.Pages {
+			table.Unread = append(table.Unread, fmt.Sprintf("internal/pages/%s: page routes are registered by Register(*httpx.Router) and are not statically exported", page.Name))
+		}
+	}
 	if len(m.Modules) == 0 {
+		sort.Strings(table.Unread)
 		return table, nil
 	}
 	names := make([]string, 0, len(m.Modules))

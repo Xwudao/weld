@@ -113,6 +113,7 @@ func Run(req Request) *Result {
 	checkManagedFiles(dir, manifest, add)
 	checkUnmanagedPackageFiles(dir, manifest, req.Catalog, add)
 	checkModules(dir, manifest, add)
+	checkInertia(dir, manifest, req.LookPath, req.LookupEnv, add)
 	checkGoModule(dir, manifest, add)
 	checkToolchain(dir, manifest, cfg, req.LookPath, add)
 	checkCapabilities(manifest, req.Catalog, add)
@@ -232,7 +233,7 @@ func checkToolchain(dir string, manifest *project.Manifest, cfg *projectcfg.Conf
 		add("go", LevelOK, path)
 	}
 
-	if manifest.HasCapability("web") {
+	if manifest.HasFrontend() {
 		missing := []string{}
 		for _, name := range []string{"node", "pnpm"} {
 			if _, err := lookPath(name); err != nil {

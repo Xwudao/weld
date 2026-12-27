@@ -17,6 +17,10 @@ type Transaction struct {
 	operations []Operation
 	before     *Snapshot
 	touched    map[string]bool
+	// createdDirs records directories this transaction created, so a rollback
+	// can remove them once the files they held are restored or deleted. A
+	// rolled-back plan must not leave empty package directories behind.
+	createdDirs []string
 }
 
 // Begin validates the plan against the same bytes that rollback would restore.
@@ -75,15 +79,35 @@ func (tx *Transaction) Write() error {
 				return err
 			}
 		} else {
-			if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			if err := tx.ensureDir(filepath.Dir(file)); err != nil {
 				return err
 			}
-			if err := writeAtomic(file, op.Content); err != nil {
+			if err := WriteAtomic(file, op.Content); err != nil {
 				return err
 			}
 		}
 		tx.Track(op.Path)
 	}
+	return nil
+}
+
+// ensureDir creates dir and its missing parents, recording the directories it
+// created so a rollback can prune them.
+func (tx *Transaction) ensureDir(dir string) error {
+	var missing []string
+	for current := dir; ; current = filepath.Dir(current) {
+		if _, err := os.Stat(current); err == nil {
+			break
+		}
+		missing = append(missing, current)
+		if current == tx.root || filepath.Dir(current) == current {
+			break
+		}
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tx.createdDirs = append(tx.createdDirs, missing...)
 	return nil
 }
 
@@ -95,6 +119,21 @@ func (tx *Transaction) Finish(failure error) error {
 	}
 	if err := tx.before.RestorePaths(tx.root, slices.Sorted(maps.Keys(tx.touched))); err != nil {
 		return fmt.Errorf("%w (rollback also failed: %w)", failure, err)
+	}
+	// Remove directories this run created, deepest first; a directory that still
+	// holds a pre-existing file is left in place.
+	dirs := slices.Clone(tx.createdDirs)
+	slices.SortFunc(dirs, func(a, b string) int {
+		switch {
+		case len(a) > len(b):
+			return -1
+		case len(a) < len(b):
+			return 1
+		}
+		return 0
+	})
+	for _, dir := range dirs {
+		_ = os.Remove(dir)
 	}
 	return fmt.Errorf("%w (changes rolled back)", failure)
 }

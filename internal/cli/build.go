@@ -8,6 +8,7 @@ import (
 	"github.com/Xwudao/weld/internal/build"
 	"github.com/Xwudao/weld/internal/docker"
 	"github.com/Xwudao/weld/internal/hook"
+	"github.com/Xwudao/weld/internal/project"
 	"github.com/Xwudao/weld/internal/projectcfg"
 )
 
@@ -18,7 +19,8 @@ func newBuildCommand() *cobra.Command {
 		Short: "build the frontend and cross-compile the application",
 		Long: `Build the project described by the optional weld.yml.
 
-The frontend is built first when the web capability is installed (or when
+--dry-run lists the planned steps without running hooks or writing artifacts.
+The frontend is built first when web or inertia is installed (or when
 weld.yml sets build.web), then the Go binary is cross-compiled for every
 build.targets entry. With no weld.yml the host platform is built once into bin/.
 With --docker, build a local image using the user-owned Dockerfile created by
@@ -52,11 +54,11 @@ func runBuild(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// The manifest supplies the binary name and whether the web capability is
-	// installed. A directory without one still builds, using the directory name
-	// and no frontend.
+	// The manifest supplies the binary name and which frontend is installed. A
+	// directory without a manifest still builds, using the directory name and no
+	// frontend.
 	var name string
-	webInstalled := false
+	frontend := project.FrontendNone
 	httpInstalled := false
 	manifest, err := loadBuildTestManifest(dir)
 	if err != nil {
@@ -64,9 +66,10 @@ func runBuild(cmd *cobra.Command, args []string) error {
 	}
 	if manifest != nil {
 		name = manifest.Name
-		webInstalled = manifest.HasCapability("web")
+		frontend = manifest.FrontendKind()
 		httpInstalled = manifest.HasCapability("http")
 	}
+	webInstalled := frontend != project.FrontendNone
 
 	dockerMode, _ := cmd.Flags().GetBool("docker")
 	if !dockerMode && (cmd.Flags().Changed("image") || cmd.Flags().Changed("dockerfile") || cmd.Flags().Changed("platform")) {
@@ -87,7 +90,7 @@ func runBuild(cmd *cobra.Command, args []string) error {
 		if err := runHooks(cmd, cfg, hook.EventBuildPre, dry, buildEnv...); err != nil {
 			return err
 		}
-		built, err := docker.Run(docker.Request{Dir: dir, Name: name, Config: cfg, Overrides: projectcfg.DockerConfig{Image: image, Dockerfile: dockerfile, Platform: platform}, WebInstalled: webInstalled, HTTPInstalled: httpInstalled, Stdout: stdout, Stderr: cmd.ErrOrStderr(), DryRun: dry})
+		built, err := docker.Run(docker.Request{Dir: dir, Name: name, Config: cfg, Overrides: projectcfg.DockerConfig{Image: image, Dockerfile: dockerfile, Platform: platform}, WebInstalled: webInstalled, Inertia: frontend == project.FrontendInertia, HTTPInstalled: httpInstalled, Stdout: stdout, Stderr: cmd.ErrOrStderr(), DryRun: dry})
 		if err != nil {
 			return err
 		}
@@ -100,7 +103,7 @@ func runBuild(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	_, err = buildHost(cmd, dir, name, cfg, webInstalled)
+	_, err = buildHost(cmd, dir, name, cfg, frontend)
 	return err
 }
 
@@ -113,31 +116,46 @@ func buildHookEnv(cfg *projectcfg.Config) []string {
 // buildHost runs the host build with its build.pre and build.post hooks and
 // reports what it built. It is `weld build` without --docker, shared with
 // `weld release` so a release builds exactly what a build does.
-func buildHost(cmd *cobra.Command, dir, name string, cfg *projectcfg.Config, webInstalled bool) (*build.Result, error) {
+func buildHost(cmd *cobra.Command, dir, name string, cfg *projectcfg.Config, frontend project.FrontendKind) (*build.Result, error) {
 	stdout := cmd.OutOrStdout()
 	buildEnv := buildHookEnv(cfg)
-	if err := runHooks(cmd, cfg, hook.EventBuildPre, false, buildEnv...); err != nil {
+	dry, _ := cmd.Flags().GetBool("dry-run")
+	if err := runHooks(cmd, cfg, hook.EventBuildPre, dry, buildEnv...); err != nil {
 		return nil, err
 	}
 	result, err := build.Run(build.Request{
+		DryRun:       dry,
 		Dir:          dir,
 		Name:         name,
 		Config:       cfg,
-		WebInstalled: webInstalled,
+		WebInstalled: frontend != project.FrontendNone,
+		Inertia:      frontend == project.FrontendInertia,
 		Stdout:       stdout,
 		Stderr:       cmd.ErrOrStderr(),
 	})
 	if err != nil {
 		return nil, err
 	}
-	if err := runHooks(cmd, cfg, hook.EventBuildPost, false, buildEnv...); err != nil {
+	if err := runHooks(cmd, cfg, hook.EventBuildPost, dry, buildEnv...); err != nil {
 		return nil, err
+	}
+	if dry {
+		return result, nil
 	}
 	if result.WebBuilt {
 		fmt.Fprintln(stdout, "built frontend")
 	}
-	for _, binary := range result.Binaries {
-		fmt.Fprintf(stdout, "built %s\n", binary)
+	if result.SSRBundle != "" {
+		for _, binary := range result.Binaries {
+			fmt.Fprintf(stdout, "Built binary: %s\n", binary)
+		}
+	} else {
+		for _, binary := range result.Binaries {
+			fmt.Fprintf(stdout, "built %s\n", binary)
+		}
+	}
+	if result.SSRBundle != "" {
+		fmt.Fprintf(stdout, "Built Inertia SSR bundle: %s\n", result.SSRBundle)
 	}
 	return result, nil
 }

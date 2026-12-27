@@ -1,0 +1,38 @@
+// Package home serves the home page of __name__.
+//
+// A page group is an ordinary Go package: edit this file, add sibling handlers
+// for more routes, and inject business services by adding parameters to NewPage
+// and fields to Page — then run `make generate` and Loom wires them.
+package home
+
+import (
+	"net/http"
+
+	"__module__/internal/httpx"
+	"__module__/internal/inertiaapp"
+)
+
+// Page owns the routes of the home page group.
+type Page struct {
+	app *inertiaapp.App
+}
+
+// NewPage builds the page group. The Loom graph injects the Inertia runtime, and
+// any service parameter added here becomes an injected dependency.
+func NewPage(app *inertiaapp.App) *Page {
+	return &Page{app: app}
+}
+
+// Register mounts the page routes on router. "/{$}" is the exact root path in
+// net/http's ServeMux patterns; the web capability's handler owns the fallback
+// for every path no page matches.
+func (p *Page) Register(router *httpx.Router) {
+	router.Get("/{$}", p.Index)
+}
+
+// Index renders the Home/Index Inertia page.
+func (p *Page) Index(w http.ResponseWriter, r *http.Request) {
+	p.app.Render(w, r, "Home/Index", inertiaapp.Props{
+		"title": "__name__",
+	})
+}

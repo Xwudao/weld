@@ -95,6 +95,7 @@ runtime. Template changes and the CLI are tested and released together.
 weld new <name> [--module path] [--with capability,...] [--dir dir] [--dry-run]
 weld add <capability> [capability...] [--dir dir] [--dry-run]
 weld add module <name> [--command] [--adopt] [--dir dir] [--dry-run]
+weld add page <name> [--adopt] [--with-dependencies] [--dir dir] [--dry-run]
 weld remove module <name> [--delete-source] [--dir dir] [--dry-run]
 weld add crud <name> [field:type...] [--with-dependencies] [--dir dir] [--dry-run]
 weld add command <name> [--dir dir] [--dry-run]
@@ -110,7 +111,7 @@ weld upgrade resolve [path...] [--all] [--dir dir] [--dry-run]
 weld gen [enum|loom|sqlc] [--dir dir] [--dry-run]
 weld routes [--json] [--dir dir]
 weld dev [--dir dir]
-weld build [--docker] [--image tag] [--dockerfile path] [--platform os/arch] [--dir dir]
+weld build [--docker] [--image tag] [--dockerfile path] [--platform os/arch] [--dir dir] [--dry-run]
 weld docker init [--dir dir] [--dry-run]
 weld seed [name] [--tag tag] [--dir dir]
 weld test [--db auto|off|require] [--db-url dsn] [--config path] [--] [go test args]
@@ -126,7 +127,7 @@ weld version
 weld help
 ```
 
-`weld dev` runs the project's backend and, when the web capability is
+`weld dev` runs the project's backend and, when `web` or `inertia` is
 installed, the frontend development server under one supervisor. Ctrl-C stops
 both; control commands on stdin restart or open either side
 (`rs backend|b`, `rs frontend|f`, `rs all|a`, `o [frontend|f|backend|b]`,
@@ -172,10 +173,13 @@ exclude build outputs to avoid restart loops. Changes to these settings require
 relaunching `weld dev`. Watching does not run code generators or lifecycle hooks
 on each restart; the normal `dev.pre` / `dev.post` hooks still wrap the session.
 
-`weld build` builds the frontend first when the web capability is installed and
+`weld build` builds the frontend first when `web` or `inertia` is installed and
 then cross-compiles the Go binary for every configured target. It is the
 release path; `make build` stays available as the self-contained, no-weld
-fallback.
+fallback. `weld build --dry-run` lists the build steps and hooks without running
+them or changing artifacts. Inertia builds type-check the frontend and publish
+a separate SSR bundle. Only `weld dev` opts into Vite; standalone binaries
+use embedded assets even with the default local configuration.
 
 `build.env` in `weld.yml` injects environment into the frontend install and
 build, `go build` and the `build.pre`/`build.post` hooks, so a setting can apply
@@ -374,6 +378,17 @@ Capabilities:
   build's precompressed `.br` and `.gz` sidecars embedded and negotiated per
   request, and fingerprinted assets cached immutably while the shell is
   revalidated. Requires pnpm and Node.js 20.19+ or 22.12+ (Vite 8).
+- `inertia` (add) — React 19 + Inertia v3 pages rendered by Go (`internal/inertiaapp`)
+  with a Vite client build embedded in the binary and an optional, separately run
+  Bun SSR service. Go and Bun read `inertia.ssr` from the same `config.yml`.
+  Set `enabled: true`, assign each project a different `port` (default 13714),
+  and start `bun bin/ssr/app.js` beside the Go service. Changes take effect
+  on restart without rebuilding. `INERTIA_SSR_URL` overrides the Go destination.
+  Page groups live under `internal/pages/<name>`
+  and `web/src/pages/<Title>/` and are added with `weld add page <name>`. It shares
+  the frontend exclusive group with `web`: the two are mutually exclusive and `weld add`
+  refuses to install one beside the other instead of converting or overwriting the
+  project. See [docs/inertia.md](docs/inertia.md).
 - `db` (add) — PostgreSQL persistence: SQL migrations and queries, sqlc-generated
   code, an injectable connection pool and a repository, and optional startup
   migration from the migrations embedded in the binary. Requires `loom` but not
@@ -472,10 +487,13 @@ next add restores it from the committed example before appending; a missing or
 corrupt example fails with the exact restore command instead of a silent
 default.
 
-`http` requires `loom`; `web`, `jwt` and a business module each require `http`,
-and `user` requires both `db` and `jwt`, so `weld add web`, `weld add jwt`,
-`weld add user` and `weld add module <name>` can be run in any
-order and are served by the one `serve` command. `db`, `redis`, `mail` and
+`http` requires `loom`; `web`, `inertia`, `jwt` and a business module each require
+`http`, and `user` requires both `db` and `jwt`. Either frontend can be added
+before or after the business modules and is served by the same `serve` command. `web` and
+`inertia` declare `exclusiveGroup: "frontend"`: installing either records the
+group claim, and a later add of the other (or both in one command) fails before
+writing any file with `frontend capability "web" is already installed` (or
+`"inertia"`); nothing is uninstalled or converted automatically. `db`, `redis`, `mail` and
 `storage` require `loom` but not `http`: they add pruned bindings, so they can be
 added to a CLI-only project and compose with the HTTP capabilities in any order.
 `seed` requires `db`: it adds a short `seed` command over the repositories you
@@ -492,6 +510,15 @@ HTTP business module under `internal/modules/<name>` and registers it under
 `--with-dependencies` is given. With `--command` it
 also generates a root command group backed by the module's own `Service` (see
 [`weld add command`](#weld-add-command-stage-2b)).
+
+`weld add page <name>` generates one Inertia page group: `internal/pages/<name>`
+(`Page`, `NewPage`, `Register`) and `web/src/pages/<Title>/Index.tsx`, mounted by
+the regenerated Loom graph at `/<name>` and rendered as `<Title>/Index`. It
+requires `inertia` (and its `http` chain); a missing capability is an error
+unless `--with-dependencies` is given. The page package injects business services
+through Loom and never calls the app's own JSON API. `--adopt` registers an
+existing hand-written package instead of generating one. See
+[docs/inertia.md](docs/inertia.md).
 
 `weld add command <name>` is likewise separate from the capability set: it
 generates an independent root command group under `internal/commands/<name>`,
@@ -628,7 +655,7 @@ It checks the manifest, `weld.yml`, `config.yml` (presence and YAML validity),
 managed-file drift, hand-written Go files in a package a capability declares it
 owns outright (`http` declares `internal/httpx`, whose payloads an upgrade may
 rewrite), `go.mod` and its module path, the Go toolchain, the node/pnpm
-toolchain when `web` is installed, docker when a Dockerfile or `build.docker` is
+toolchain when `web` or `inertia` is installed, docker when a Dockerfile or `build.docker` is
 configured, ssh/scp for a deploy section, installed capabilities against this
 weld's catalog, packages under `internal/modules` that `weld.json` does not
 record as modules, the generated Loom graph, generated enum files and the `db`
@@ -2111,9 +2138,9 @@ after the platform check, so a step can be both platform- and capability-gated.
   `WELD_VERSION`, `WELD_PROJECT`, plus `WELD_BUILD_OUTPUT`, `WELD_DEPLOY_HOST` /
   `WELD_DEPLOY_TARGET` and `WELD_SEED_TAG` for the matching command. Build hooks
   also receive `build.env`.
-- **dry-run is truthful.** `weld deploy --dry-run` and `weld build --docker
+- **dry-run is truthful.** `weld deploy --dry-run` and `weld build [--docker]
   --dry-run` print the hook steps they would run instead of running them. A
-  command that ignores `--dry-run` (plain `weld build`, `weld dev`, `weld seed`)
+  command that ignores `--dry-run` (`weld dev`, `weld seed`)
   still runs its hooks, so the flag never silently skips them.
 - **Opt out for a run** with `--no-hooks`, or globally with `WELD_NO_HOOKS=1`
   (for CI), or in the file with `hooks.enabled: false`.

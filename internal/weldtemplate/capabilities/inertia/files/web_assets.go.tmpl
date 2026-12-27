@@ -1,0 +1,25 @@
+package web
+
+import (
+	"embed"
+	"io/fs"
+)
+
+// webDist embeds the Vite client build output, including the ".vite" manifest
+// and the ".br" and ".gz" sidecars the build writes next to compressible assets.
+// The `all:` prefix keeps the embed valid even when dist only holds the tracked
+// .gitkeep placeholder, so the project compiles before the frontend has ever
+// been built; it also includes the dot-leading .vite directory, which a plain
+// embed pattern would skip.
+//
+//go:embed all:dist
+var webDist embed.FS
+
+// dist is the embedded build output rooted at dist/.
+var dist = func() fs.FS {
+	sub, err := fs.Sub(webDist, "dist")
+	if err != nil {
+		panic("weld web: embed dist: " + err.Error())
+	}
+	return sub
+}()

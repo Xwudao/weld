@@ -74,7 +74,7 @@ import (
 	"__module__/internal/cron"
 {{- end}}
 	"__module__/internal/httpserver"
-{{- if or (.Caps.Has "web") .Modules}}
+{{- if or (.Caps.Has "web") .Modules .Pages}}
 	"__module__/internal/httpx"
 {{- end}}
 {{- range .Modules}}
@@ -82,6 +82,13 @@ import (
 {{- end}}
 {{- if .Caps.Has "web"}}
 	"__module__/internal/web"
+{{- end}}
+{{- if .Caps.Has "inertia"}}
+	"__module__/internal/inertiaapp"
+	"__module__/internal/web"
+{{- end}}
+{{- range .Pages}}
+	{{.Alias}} "__module__/internal/pages/{{.Name}}"
 {{- end}}
 {{- end}}
 	"__module__/internal/logging"
@@ -339,6 +346,19 @@ var appGraph = loom.Graph[*App](
 	// `weld add module` and never regenerated; edit it to replace the demo.
 	loom.Provide({{.Name}}.NewService),
 {{- end}}
+{{- if .Caps.Has "inertia"}}
+	// The Inertia runtime: root template, Vite asset injection and the optional
+	// SSR endpoint (INERTIA_SSR_URL). NewShared is the project-owned seam
+	// shared.go, where shared props may depend on injected services.
+	loom.Provide(inertiaapp.NewShared),
+	loom.Provide(inertiaapp.New),
+{{- end}}
+{{- range .Pages}}
+	// Page group provider, written once by `weld add page` (or shipped by the
+	// inertia capability for the home page). Add service parameters to its
+	// NewPage constructor and Loom injects them.
+	loom.Provide({{.Alias}}.NewPage),
+{{- end}}
 {{- if .Caps.Has "cron"}}
 	// The scheduler is different from the bindings above: the graph root consumes
 	// it, so Loom constructs it and registers its start/stop hooks. It takes the
@@ -396,8 +416,10 @@ func NewApp(cfg *config.Config{{if .Caps.Has "events"}}, _ *EventListeners{{end}
 func composeHandler(
 	cfg *config.Config,
 	logger logging.Logger,
-	policies []httpserver.NamedPolicy,{{range .Modules}}
-	{{.Name}}Service {{.Name}}.Service,{{end}}
+	policies []httpserver.NamedPolicy,{{if .Caps.Has "inertia"}}
+	inertiaApp *inertiaapp.App,{{end}}{{range .Modules}}
+	{{.Name}}Service {{.Name}}.Service,{{end}}{{range .Pages}}
+	{{.Alias}}Page *{{.Alias}}.Page,{{end}}
 	projectRoutes ...httpserver.Route,
 ) nethttp.Handler {
 	routes := []httpserver.Route{
@@ -406,9 +428,21 @@ func composeHandler(
 			router.Handle("/", web.Handler(httpserver.APIPrefix))
 		},
 {{- end}}
+{{- if .Caps.Has "inertia"}}
+		func(router *httpx.Router) {
+			// The web handler serves the built assets and hands an unknown browser
+			// navigation to the Inertia NotFound page; /api/ stays reserved.
+			router.Handle("/", web.Handler(httpserver.APIPrefix, inertiaApp.NotFoundHandler()))
+		},
+{{- end}}
 {{- range .Modules}}
 		func(base *httpx.Router) {
 			{{.Name}}.Register(base.Group(httpserver.ModulePrefix({{.Name}}.Name)), {{.Name}}Service)
+		},
+{{- end}}
+{{- range .Pages}}
+		func(base *httpx.Router) {
+			{{.Alias}}Page.Register(base)
 		},
 {{- end}}
 	}
@@ -424,11 +458,15 @@ func NewServer(
 	logger logging.Logger,
 	policies []httpserver.NamedPolicy,
 	routes ProjectRoutes,
-	_ *AppDependencies,{{range .Modules}}
-	{{.Name}}Service {{.Name}}.Service,{{end}}
+	_ *AppDependencies,{{if .Caps.Has "inertia"}}
+	inertiaApp *inertiaapp.App,{{end}}{{range .Modules}}
+	{{.Name}}Service {{.Name}}.Service,{{end}}{{range .Pages}}
+	{{.Alias}}Page *{{.Alias}}.Page,{{end}}
 ) *httpserver.Server {
-	return newServer(lc, cfg, logger, composeHandler(cfg, logger, policies,{{range .Modules}}
-		{{.Name}}Service,{{end}}
+	return newServer(lc, cfg, logger, composeHandler(cfg, logger, policies,{{if .Caps.Has "inertia"}}
+		inertiaApp,{{end}}{{range .Modules}}
+		{{.Name}}Service,{{end}}{{range .Pages}}
+		{{.Alias}}Page,{{end}}
 		routes...,
 	))
 }

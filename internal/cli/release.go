@@ -81,9 +81,12 @@ func runRelease(cmd *cobra.Command, args []string) error {
 	if !noBuild {
 		req.ChecksumFile = path.Join(cfg.Output(), checksumFile)
 		req.Build = func() ([]string, error) {
-			result, err := buildHost(cmd, dir, manifest.Name, cfg, manifest.HasCapability("web"))
+			result, err := buildHost(cmd, dir, manifest.Name, cfg, manifest.FrontendKind())
 			if err != nil {
 				return nil, err
+			}
+			if result.SSRBundle != "" {
+				fmt.Fprintf(stdout, "note: distribute %s separately; release checksums cover Go binaries only\n", result.SSRBundle)
 			}
 			return result.Binaries, nil
 		}

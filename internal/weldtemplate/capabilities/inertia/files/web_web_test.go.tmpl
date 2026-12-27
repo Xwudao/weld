@@ -1,0 +1,236 @@
+package web
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"testing/fstest"
+)
+
+// testSite stands in for a built frontend: hashed assets, their compression
+// sidecars, the internal Vite manifest and the tracked placeholder.
+func testSite() fstest.MapFS {
+	return fstest.MapFS{
+		"assets/app-abc.js":    {Data: []byte("console.log(1)")},
+		"assets/app-abc.js.br": {Data: []byte("brotli asset")},
+		"assets/app-abc.js.gz": {Data: []byte("gzipped asset")},
+		"assets/app-abc.css":   {Data: []byte("body{}")},
+		".vite/manifest.json":  {Data: []byte(`{"inertia.html":{"file":"assets/app-abc.js","isEntry":true}}`)},
+		".gitkeep":             {Data: []byte{}},
+	}
+}
+
+// testNotFound records whether the unknown-navigation hook was consulted.
+type testNotFound struct {
+	calls int
+}
+
+func (n *testNotFound) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	n.calls++
+	w.WriteHeader(http.StatusNotFound)
+	_, _ = w.Write([]byte("inertia-not-found-page"))
+}
+
+const testAPIPrefix = "/api"
+
+func TestHandlerServesEmbeddedFiles(t *testing.T) {
+	h := handler(testSite(), testAPIPrefix, nil)
+	recorder := httptest.NewRecorder()
+	h.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/assets/app-abc.js", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", recorder.Code)
+	}
+	if !strings.Contains(recorder.Body.String(), "console.log(1)") {
+		t.Fatalf("body = %q, want the asset", recorder.Body.String())
+	}
+	if got := recorder.Header().Get("Content-Type"); !strings.Contains(got, "javascript") {
+		t.Fatalf("Content-Type = %q, want javascript", got)
+	}
+	if got := recorder.Header().Get("Cache-Control"); got != immutableCache {
+		t.Fatalf("Cache-Control = %q, want %q", got, immutableCache)
+	}
+}
+
+func TestHandlerNegotiatesSidecars(t *testing.T) {
+	h := handler(testSite(), testAPIPrefix, nil)
+
+	request := httptest.NewRequest(http.MethodGet, "/assets/app-abc.js", nil)
+	request.Header.Set("Accept-Encoding", "gzip, br")
+	recorder := httptest.NewRecorder()
+	h.ServeHTTP(recorder, request)
+	if got := recorder.Header().Get("Content-Encoding"); got != "br" {
+		t.Fatalf("Content-Encoding = %q, want br", got)
+	}
+	if got := recorder.Header().Get("Vary"); !strings.Contains(got, "Accept-Encoding") {
+		t.Fatalf("Vary = %q, want Accept-Encoding", got)
+	}
+	if got := recorder.Body.String(); got != "brotli asset" {
+		t.Fatalf("body = %q, want the brotli sidecar", got)
+	}
+
+	request = httptest.NewRequest(http.MethodGet, "/assets/app-abc.js", nil)
+	request.Header.Set("Accept-Encoding", "br;q=0.5, gzip")
+	recorder = httptest.NewRecorder()
+	h.ServeHTTP(recorder, request)
+	if got := recorder.Header().Get("Content-Encoding"); got != "gzip" {
+		t.Fatalf("q-values ignored: Content-Encoding = %q, want gzip", got)
+	}
+
+	request = httptest.NewRequest(http.MethodGet, "/assets/app-abc.js", nil)
+	request.Header.Set("Accept-Encoding", "br;q=0, gzip;q=0")
+	recorder = httptest.NewRecorder()
+	h.ServeHTTP(recorder, request)
+	if got := recorder.Header().Get("Content-Encoding"); got != "" {
+		t.Fatalf("declined encodings used: Content-Encoding = %q", got)
+	}
+	if got := recorder.Body.String(); got != "console.log(1)" {
+		t.Fatalf("body = %q, want the plain asset", got)
+	}
+}
+
+func TestHandlerDoesNotServeSidecarsDirectly(t *testing.T) {
+	h := handler(testSite(), testAPIPrefix, nil)
+	for _, name := range []string{"/assets/app-abc.js.gz", "/assets/app-abc.js.br"} {
+		recorder := httptest.NewRecorder()
+		h.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, name, nil))
+		if recorder.Code != http.StatusNotFound {
+			t.Fatalf("%s: status = %d, want 404", name, recorder.Code)
+		}
+		if strings.Contains(recorder.Body.String(), "asset") {
+			t.Fatalf("%s: sidecar content was served", name)
+		}
+	}
+}
+
+func TestHandlerHidesInternalAndDotFiles(t *testing.T) {
+	h := handler(testSite(), testAPIPrefix, nil)
+	for _, name := range []string{"/.vite/manifest.json", "/.gitkeep", "/.vite/"} {
+		request := httptest.NewRequest(http.MethodGet, name, nil)
+		request.Header.Set("Accept", "text/html")
+		recorder := httptest.NewRecorder()
+		h.ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusNotFound {
+			t.Fatalf("%s: status = %d, want 404", name, recorder.Code)
+		}
+		if strings.Contains(recorder.Body.String(), "inertia.html") {
+			t.Fatalf("%s: internal manifest content was served", name)
+		}
+	}
+}
+
+func TestHandlerRejectsTraversalAndMissingAssets(t *testing.T) {
+	h := handler(testSite(), testAPIPrefix, nil)
+	for _, name := range []string{"/assets/../../etc/passwd", "/assets/../.vite/manifest.json", "/assets/missing.js"} {
+		request := httptest.NewRequest(http.MethodGet, name, nil)
+		request.Header.Set("Accept", "text/html")
+		recorder := httptest.NewRecorder()
+		h.ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusNotFound {
+			t.Fatalf("%s: status = %d, want 404", name, recorder.Code)
+		}
+		if strings.Contains(recorder.Body.String(), "<html") || strings.Contains(recorder.Body.String(), "data-page") {
+			t.Fatalf("%s: a static asset request received HTML: %q", name, recorder.Body.String())
+		}
+	}
+}
+
+func TestHandlerReservesTheAPIPrefix(t *testing.T) {
+	hook := &testNotFound{}
+	h := handler(testSite(), testAPIPrefix, hook)
+	for _, name := range []string{"/api/missing", "/api"} {
+		request := httptest.NewRequest(http.MethodGet, name, nil)
+		request.Header.Set("Accept", "text/html")
+		recorder := httptest.NewRecorder()
+		h.ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusNotFound {
+			t.Fatalf("%s: status = %d, want 404", name, recorder.Code)
+		}
+		if strings.Contains(recorder.Body.String(), "inertia-not-found-page") {
+			t.Fatalf("%s: an API path reached the Inertia NotFound page", name)
+		}
+	}
+	if hook.calls != 0 {
+		t.Fatalf("the NotFound hook was called %d times for reserved API paths", hook.calls)
+	}
+
+	versioned := handler(testSite(), "/api/v2", hook)
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/v2/missing", nil)
+	request.Header.Set("Accept", "text/html")
+	versioned.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusNotFound || strings.Contains(recorder.Body.String(), "inertia-not-found-page") {
+		t.Fatalf("configured prefix was not reserved: status=%d body=%q", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestHandlerDelegatesUnknownBrowserNavigationToTheHook(t *testing.T) {
+	hook := &testNotFound{}
+	h := handler(testSite(), testAPIPrefix, hook)
+	request := httptest.NewRequest(http.MethodGet, "/some/missing/page", nil)
+	request.Header.Set("Accept", "text/html")
+	recorder := httptest.NewRecorder()
+	h.ServeHTTP(recorder, request)
+	if hook.calls != 1 {
+		t.Fatalf("NotFound hook calls = %d, want 1", hook.calls)
+	}
+	if recorder.Code != http.StatusNotFound || !strings.Contains(recorder.Body.String(), "inertia-not-found-page") {
+		t.Fatalf("response = %d %q, want the handler's page", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestHandlerDoesNotDelegateNonBrowserRequests(t *testing.T) {
+	hook := &testNotFound{}
+	h := handler(testSite(), testAPIPrefix, hook)
+	for _, tc := range []struct {
+		method string
+		accept string
+	}{
+		{method: http.MethodGet, accept: "application/json"},
+		{method: http.MethodPost, accept: "text/html"},
+		{method: http.MethodGet, accept: ""},
+	} {
+		request := httptest.NewRequest(tc.method, "/some/missing/page", nil)
+		if tc.accept != "" {
+			request.Header.Set("Accept", tc.accept)
+		}
+		recorder := httptest.NewRecorder()
+		h.ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusNotFound {
+			t.Errorf("%s (%s): status = %d, want 404", tc.method, tc.accept, recorder.Code)
+		}
+		if strings.Contains(recorder.Body.String(), "inertia-not-found-page") {
+			t.Errorf("%s (%s): delegated to the page handler", tc.method, tc.accept)
+		}
+	}
+	if hook.calls != 0 {
+		t.Fatalf("NotFound hook calls = %d, want 0", hook.calls)
+	}
+}
+
+func TestHandlerWithoutHookStillAnswers404(t *testing.T) {
+	h := handler(testSite(), testAPIPrefix, nil)
+	request := httptest.NewRequest(http.MethodGet, "/some/missing/page", nil)
+	request.Header.Set("Accept", "text/html")
+	recorder := httptest.NewRecorder()
+	h.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", recorder.Code)
+	}
+}
+
+func TestCacheControlFor(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want string
+	}{
+		{name: "assets/app-abc.js", want: immutableCache},
+		{name: "assets/nested/thing.css", want: immutableCache},
+		{name: "favicon.ico", want: revalidateCache},
+		{name: "robots.txt", want: revalidateCache},
+	} {
+		if got := cacheControlFor(tc.name); got != tc.want {
+			t.Errorf("cacheControlFor(%q) = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

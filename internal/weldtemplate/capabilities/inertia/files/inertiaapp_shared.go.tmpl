@@ -1,0 +1,28 @@
+package inertiaapp
+
+import "net/http"
+
+// This project-owned seam is written once; weld never regenerates it.
+
+// Shared computes the props every Inertia page carries, once per request.
+//
+// The Loom graph injects this type into New, so a shared prop may read services
+// the graph provides: add a field and a constructor parameter here, then run
+// `make generate`. Keep Props free of cross-request state (compute from the
+// request and the injected services on every call) and free of secrets: every
+// value serializes into the page object, which the browser receives and the SSR
+// process sees.
+type Shared struct{}
+
+// NewShared constructs the shared props provider. Add service parameters to this
+// constructor (for example a settings service) and Loom injects them.
+func NewShared() *Shared {
+	return &Shared{}
+}
+
+// Props returns the props every page carries. Page props of the same name win.
+func (s *Shared) Props(r *http.Request) Props {
+	return Props{
+		"appName": "__name__",
+	}
+}

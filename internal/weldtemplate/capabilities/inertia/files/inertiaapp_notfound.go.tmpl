@@ -1,0 +1,67 @@
+package inertiaapp
+
+import (
+	"net/http"
+	"strings"
+
+	inertia "github.com/petaki/inertia-go"
+)
+
+const (
+	// notFoundComponent is the React page component an unknown page path renders
+	// (web/src/pages/NotFound.tsx). It receives the status it stands for.
+	notFoundComponent = "NotFound"
+	// assetDir is the Vite asset directory, served at the root of the site. A path
+	// below it names a build artifact even when it has no extension.
+	assetDir = "/assets"
+)
+
+// NotFound renders the Inertia NotFound page with HTTP 404.
+//
+// It is also the handler internal/web calls for an unknown browser navigation:
+// the pages of this site are Inertia pages, so there is no client-side router to
+// render the miss. A non-GET/HEAD request, a path naming a file of the site
+// (/assets/missing.js, /favicon.ico) or a reserved API path keeps the plain 404
+// the embedded handler answers, because handing HTML to a script, icon or fetch
+// request is not a page.
+func (a *App) NotFound(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.NotFound(w, r)
+		return
+	}
+	if isStaticResourcePath(r.URL.Path) {
+		http.NotFound(w, r)
+		return
+	}
+	// Only an Inertia visit or a browser navigation asking for HTML gets the
+	// page; an Accept that does not include text/html (/missing with
+	// Accept: application/json) keeps the plain 404.
+	if r.Header.Get(inertia.HeaderInertia) == "" && !strings.Contains(r.Header.Get("Accept"), "text/html") {
+		http.NotFound(w, r)
+		return
+	}
+	// A 404 is never cacheable: the path it names may be a page tomorrow.
+	w.Header().Set("Cache-Control", "no-store")
+	// SSR stays on: the page is static and a crawler should receive a rendered
+	// document. A failing SSR process degrades to the data-page bootstrap, so a
+	// 404 never becomes a 502.
+	a.RenderStatus(w, r, http.StatusNotFound, notFoundComponent, Props{"status": http.StatusNotFound})
+}
+
+// NotFoundHandler returns NotFound as an http.Handler, for internal/web's
+// unknown-navigation hook.
+func (a *App) NotFoundHandler() http.Handler { return http.HandlerFunc(a.NotFound) }
+
+// isStaticResourcePath reports whether path names a build artifact rather than a
+// page: everything below the Vite asset directory, and any path whose last
+// segment carries an extension (/favicon.ico, /robots.txt). Those paths keep the
+// embedded handler's plain 404, never an HTML page.
+func isStaticResourcePath(path string) bool {
+	if path == assetDir || strings.HasPrefix(path, assetDir+"/") {
+		return true
+	}
+	if index := strings.LastIndex(path, "/"); index >= 0 {
+		path = path[index+1:]
+	}
+	return strings.Contains(path, ".")
+}

@@ -1,0 +1,19 @@
+import { Head } from '@inertiajs/react'
+
+import DefaultLayout from '../layouts/DefaultLayout'
+
+interface Props {
+  status: number
+}
+
+export default function NotFound({ status }: Props) {
+  return (
+    <DefaultLayout>
+      <Head title="Page not found" />
+      <main className="page">
+        <h1>{status}</h1>
+        <p>This page does not exist.</p>
+      </main>
+    </DefaultLayout>
+  )
+}

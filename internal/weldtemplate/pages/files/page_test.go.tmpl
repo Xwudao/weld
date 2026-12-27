@@ -1,0 +1,65 @@
+package __modname__
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"__module__/internal/inertiaapp"
+)
+
+// testApp builds an App with a stub asset resolver so the test runs before the
+// frontend has ever been built.
+func testApp() *inertiaapp.App {
+	return inertiaapp.NewApp(inertiaapp.Options{
+		Version: "test",
+		Shared: func(*http.Request) inertiaapp.Props {
+			return inertiaapp.Props{"appName": "__name__"}
+		},
+		Assets: func() ([]string, []string, error) {
+			return []string{"/assets/app.js"}, []string{"/assets/app.css"}, nil
+		},
+	})
+}
+
+func TestIndexRendersThePageDocument(t *testing.T) {
+	page := &Page{app: testApp()}
+	request := httptest.NewRequest(http.MethodGet, "/__modname__", nil)
+	request.Header.Set("Accept", "text/html")
+	recorder := httptest.NewRecorder()
+	page.Index(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", recorder.Code)
+	}
+	body := recorder.Body.String()
+	if !strings.Contains(body, "data-page=") {
+		t.Fatalf("body has no Inertia bootstrap container:\n%s", body)
+	}
+}
+
+func TestIndexReturnsTheInertiaPageObject(t *testing.T) {
+	page := &Page{app: testApp()}
+	request := httptest.NewRequest(http.MethodGet, "/__modname__", nil)
+	request.Header.Set("X-Inertia", "true")
+	request.Header.Set("X-Inertia-Version", "test")
+	recorder := httptest.NewRecorder()
+	page.Index(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", recorder.Code)
+	}
+	var payload struct {
+		Component string         `json:"component"`
+		Props     map[string]any `json:"props"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode page object: %v", err)
+	}
+	if payload.Component != "__ModName__/Index" {
+		t.Fatalf("component = %q, want __ModName__/Index", payload.Component)
+	}
+	if payload.Props["title"] != "__ModName__" {
+		t.Fatalf("title = %v, want __ModName__", payload.Props["title"])
+	}
+}

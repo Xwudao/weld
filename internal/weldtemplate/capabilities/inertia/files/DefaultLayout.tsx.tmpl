@@ -1,0 +1,22 @@
+import { Link } from '@inertiajs/react'
+import type { ReactNode } from 'react'
+
+/**
+ * The layout every page wraps itself in. Keep it free of browser-only globals at
+ * module scope: it renders on the server too.
+ */
+export default function DefaultLayout({ children }: { children: ReactNode }) {
+  return (
+    <div className="app-shell">
+      <header className="app-header">
+        <Link href="/" className="app-brand">
+          __name__
+        </Link>
+        <nav className="app-nav">
+          <Link href="/">Home</Link>
+        </nav>
+      </header>
+      {children}
+    </div>
+  )
+}

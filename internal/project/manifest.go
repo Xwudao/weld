@@ -73,8 +73,14 @@ type Manifest struct {
 	// with the business module it exposes, so the two lists together distinguish
 	// an independent command from a module-backed one. The field is omitted for
 	// projects that have none.
-	Commands []CommandRef  `json:"commands,omitempty"`
-	Files    []ManagedFile `json:"files"`
+	Commands []CommandRef `json:"commands,omitempty"`
+	// Pages records the Inertia page groups installed with `weld add page
+	// <name>` or shipped by a capability (the inertia capability's home page).
+	// Like modules they are not capabilities: the Loom graph mounts each one
+	// from this record, not from a directory scan, and the field is omitted for
+	// projects that have none so an older manifest is byte-for-byte unchanged.
+	Pages []PageRef     `json:"pages,omitempty"`
+	Files []ManagedFile `json:"files"`
 	// Pending records the upgrade changes weld handed to the project instead of
 	// writing (a seam whose shipped version moved, a payload file the project
 	// changed). The capability version moves forward when the rest of the
@@ -332,6 +338,84 @@ func (m *Manifest) AddCommand(ref CommandRef) {
 	m.Commands = append(m.Commands, ref)
 }
 
+// PageRef pins an installed Inertia page group to the template version that
+// produced it.
+type PageRef struct {
+	Name      string `json:"name"`
+	Version   string `json:"version"`
+	AppliedAt string `json:"appliedAt,omitempty"`
+}
+
+// HasPage reports whether an Inertia page group is recorded.
+func (m *Manifest) HasPage(name string) bool {
+	for _, page := range m.Pages {
+		if page.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// PageVersion returns the recorded version for a page group.
+func (m *Manifest) PageVersion(name string) string {
+	for _, page := range m.Pages {
+		if page.Name == name {
+			return page.Version
+		}
+	}
+	return ""
+}
+
+// AddPage records an applied Inertia page group with a timestamp.
+func (m *Manifest) AddPage(ref PageRef) {
+	if ref.AppliedAt == "" {
+		ref.AppliedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	m.Pages = append(m.Pages, ref)
+}
+
+// FrontendKind classifies the frontend architecture a project has installed.
+//
+// The web and inertia capabilities are mutually exclusive (shared frontend
+// files, different page architecture), so at most one applies. Drivers ask for
+// the kind instead of repeating HasCapability("web"): an SPA falls back to its
+// index.html shell while an Inertia project renders pages from Go and produces
+// an optional SSR bundle.
+type FrontendKind string
+
+const (
+	// FrontendNone means no frontend capability is installed.
+	FrontendNone FrontendKind = ""
+	// FrontendSPA is the `web` capability: a client-side React SPA.
+	FrontendSPA FrontendKind = "spa"
+	// FrontendInertia is the `inertia` capability: React pages rendered from Go
+	// with optional server-side rendering.
+	FrontendInertia FrontendKind = "inertia"
+)
+
+// FrontendKind reports which frontend architecture the project has installed.
+func (m *Manifest) FrontendKind() FrontendKind {
+	if m == nil {
+		return FrontendNone
+	}
+	switch {
+	case m.HasCapability("inertia"):
+		return FrontendInertia
+	case m.HasCapability("web"):
+		return FrontendSPA
+	default:
+		return FrontendNone
+	}
+}
+
+// HasFrontend reports whether the project installs any frontend: the code that
+// drives the frontend toolchain (install, dev server, build) keys on this, while
+// SPA-only behavior (an index.html shell) still checks FrontendKind.
+func (m *Manifest) HasFrontend() bool { return m.FrontendKind() != FrontendNone }
+
+// UsesInertia reports whether the Inertia frontend is installed.
+func (m *Manifest) UsesInertia() bool { return m.FrontendKind() == FrontendInertia }
+
 // SetFile records or updates a managed file, the capability and role that
 // produced it, and its content hash.
 func (m *Manifest) SetFile(path, capability string, role Role, content []byte) {
@@ -453,7 +537,7 @@ func RefreshManifest(root string, paths ...string) error {
 	if err != nil {
 		return err
 	}
-	return writeAtomic(filepath.Join(root, ManifestName), encoded)
+	return WriteAtomic(filepath.Join(root, ManifestName), encoded)
 }
 
 // RemoveFile drops a managed file from the manifest.

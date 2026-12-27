@@ -1665,6 +1665,7 @@ func TestLoomGraphIsConditionalOnHTTP(t *testing.T) {
 			Name    string
 			Caps    commandTestCaps
 			Modules []struct{ Name string }
+			Pages   []struct{ Name, Title, Alias string }
 		}{Name: "demo", Caps: caps}); err != nil {
 			t.Fatalf("render di template: %v", err)
 		}

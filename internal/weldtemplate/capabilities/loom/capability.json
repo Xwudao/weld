@@ -1,6 +1,6 @@
 {
   "name": "loom",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "kind": "add",
   "summary": "Compile-time dependency injection: one Loom graph wires the configuration, the logger and the installed bindings, and, once http is installed, the HTTP server and the business modules. Every added capability is a Loom project.",
   "requires": ["config"],
@@ -25,6 +25,14 @@
     { "path": "Makefile", "marker": "loom", "source": "files/Makefile.snippet" }
   ],
   "changes": [
+    {
+      "version": "0.10.0",
+      "summary": "the regenerated dependency graph binds the Inertia runtime (inertiaapp.NewShared, inertiaapp.New) and every recorded page group (internal/pages/<name>), and mounts each page's Register on the shared router",
+      "actions": [
+        "run `make generate` (or `weld gen loom`) after upgrading so the regenerated internal/di/di.go matches the current loom payload; a project with only modules/web sees no behavior change",
+        "register a page group with `weld add page <name>` rather than editing weld.json; pages are recorded in the pages list and the graph mounts them automatically"
+      ]
+    },
     {
       "version": "0.9.0",
       "summary": "make generate builds the Loom generator with the toolchain the project's go.mod selects, so a project whose Go floor is newer than the local go (sqlcx raises it to 1.27) still generates",

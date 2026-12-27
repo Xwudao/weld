@@ -1,0 +1,381 @@
+// Package inertiaapp serves the __name__ Inertia v3 pages from the Go HTTP server.
+//
+// github.com/petaki/inertia-go renders a React page through the optional SSR
+// endpoint and answers either the Inertia JSON page object (an X-Inertia visit)
+// or the root document (a browser navigation). This package owns the wiring: the
+// root template, the Vite entry injection, the shared props every page carries,
+// the SSR-disabled fallback manager and the NotFound/Error pages.
+//
+// Go decides which page component renders and with which props; React renders it.
+// Pages live in internal/pages/<name>, each a Page type with NewPage (injected by
+// the Loom graph) and Register(*httpx.Router), so a page never calls its own JSON
+// API over HTTP — it receives services through Loom directly.
+package inertiaapp
+
+import (
+	"bytes"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html/template"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	inertia "github.com/petaki/inertia-go"
+
+	"__module__/internal/config"
+	"__module__/internal/logging"
+	"__module__/internal/web"
+)
+
+//go:embed template/app.gohtml
+var templateFS embed.FS
+
+const (
+	// rootTemplate is the root document inertia-go parses out of templateFS.
+	rootTemplate = "template/app.gohtml"
+	// devClientEntry is the Inertia client entry the Vite dev server compiles on
+	// demand; production reads the same entry's hashed output from the manifest.
+	devClientEntry = "/src/app.tsx"
+	// defaultDevOrigin is the Vite dev server the root document loads modules
+	// from in development.
+	defaultDevOrigin = "http://localhost:5173"
+	// viteDevSsrSuffix marks an SSR endpoint served by the Vite dev server itself
+	// (its built-in Inertia SSR endpoint) rather than a standalone Bun process.
+	viteDevSsrSuffix = "/__inertia_ssr"
+	// defaultSSRTimeout bounds one SSR render request. A slow or wedged SSR
+	// process degrades the page to client-side rendering instead of holding the
+	// browser open; INERTIA_SSR_TIMEOUT overrides it.
+	defaultSSRTimeout = 2 * time.Second
+	// maxSSRResponseBytes bounds the SSR response body this process reads, so a
+	// misbehaving SSR process cannot exhaust memory.
+	maxSSRResponseBytes = 8 << 20
+)
+
+// AssetFunc returns the client entry's script and stylesheet URLs. The default
+// reads the embedded Vite manifest (web.EntryAssets); tests substitute a stub so
+// they do not depend on a real frontend build.
+type AssetFunc func() (scripts []string, styles []string, err error)
+
+// Options configures one App. Every field has a working default, so a test only
+// passes what it exercises and the generated constructor New fills in the rest.
+type Options struct {
+	// Dev selects the Vite dev server (HMR + its /__inertia_ssr endpoint) instead
+	// of the embedded production build.
+	Dev bool
+	// Version is the Inertia asset version; empty falls back to INERTIA_VERSION
+	// and then to a version derived from the client build manifest (or "dev" in
+	// development).
+	Version string
+	// AppURL is the origin the Inertia client resolves its own links against; an
+	// empty value keeps the X-Inertia-Location header relative, which works behind
+	// any host name. INERTIA_APP_URL overrides it.
+	AppURL string
+	// DevOrigin is the Vite dev server origin; empty falls back to
+	// INERTIA_DEV_ORIGIN and then http://localhost:5173.
+	DevOrigin string
+	// SSRURL is the SSR render endpoint. Empty falls back to INERTIA_SSR_URL; in
+	// development an empty value uses the Vite dev server's /__inertia_ssr
+	// endpoint, while production leaves SSR off (client-side rendering only).
+	SSRURL string
+	// SSRTimeout bounds one SSR request; zero uses defaultSSRTimeout, then
+	// INERTIA_SSR_TIMEOUT.
+	SSRTimeout time.Duration
+	// Shared computes the props every page carries. It is called per request, so
+	// no state is shared between requests.
+	Shared func(r *http.Request) Props
+	// Assets resolves the built client entry; nil reads the embedded manifest.
+	Assets AssetFunc
+	// Logger receives SSR fallback and render failures. Nil discards them.
+	Logger logging.Logger
+}
+
+// App owns the Inertia managers of the pages in this process.
+type App struct {
+	manager *inertia.Inertia
+	// fallback renders the same pages with SSR disabled. It is built only when
+	// SSR is configured: a failing SSR process degrades to the data-page document
+	// the browser hydrates, not to a 502. It also renders pages marked
+	// WithoutSSR, so those never reach the SSR endpoint at all.
+	fallback *inertia.Inertia
+	version  string
+	shared   func(r *http.Request) Props
+	assets   AssetFunc
+	logger   logging.Logger
+}
+
+// New opts into Vite only when weld dev starts the backend. APP_ENV controls
+// application behavior, not where a built binary should load its assets.
+func New(cfg *config.Config, shared *Shared, logger logging.Logger) *App {
+	vite := strings.TrimSpace(os.Getenv("WELD_VITE_ORIGIN"))
+	options := Options{Logger: logger, Dev: vite != "", DevOrigin: envOr("", "INERTIA_DEV_ORIGIN", vite)}
+	// Upgrade never overwrites project marker regions. While the config
+	// snippets are pending, retain the legacy environment-only behavior.
+	if settings, ok := any(cfg).(interface{ InertiaSettings() config.InertiaSSR }); ok && cfg != nil {
+		ssr := settings.InertiaSettings()
+		options.SSRURL = envOr("", "INERTIA_SSR_URL", ssr.Endpoint())
+		options.SSRTimeout = ssr.Timeout
+	}
+	if shared != nil {
+		options.Shared = shared.Props
+	}
+	return NewApp(options)
+}
+
+// NewApp builds an App from explicit options. It is the constructor tests use,
+// and the one the graph's New wraps with the project's configuration.
+func NewApp(options Options) *App {
+	origin := strings.TrimRight(envOr(options.DevOrigin, "INERTIA_DEV_ORIGIN", defaultDevOrigin), "/")
+
+	ssrURL := strings.TrimSpace(options.SSRURL)
+	if ssrURL == "" {
+		ssrURL = strings.TrimSpace(os.Getenv("INERTIA_SSR_URL"))
+	}
+	useViteDev := options.Dev
+	if useViteDev {
+		ssrURL = origin + viteDevSsrSuffix
+	}
+
+	appURL := strings.TrimRight(envOr(options.AppURL, "INERTIA_APP_URL", ""), "/")
+
+	assets := options.Assets
+	if assets == nil {
+		assets = func() ([]string, []string, error) { return web.EntryAssets(web.ManifestEntry) }
+	}
+
+	version := strings.TrimSpace(options.Version)
+	if version == "" {
+		version = strings.TrimSpace(os.Getenv("INERTIA_VERSION"))
+	}
+	if version == "" {
+		if useViteDev {
+			version = "dev"
+		} else if built, err := web.Version(); err == nil {
+			version = built
+		} else {
+			version = "dev"
+		}
+	}
+
+	app := &App{
+		manager: newManager(appURL, version, origin, useViteDev, assets),
+		version: version,
+		shared:  options.Shared,
+		assets:  assets,
+		logger:  options.Logger,
+	}
+	if ssrURL != "" {
+		endpoint, err := url.Parse(ssrURL)
+		if err != nil || endpoint.Hostname() == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") {
+			if app.logger != nil {
+				app.logger.Warn("inertia SSR disabled: invalid endpoint")
+			}
+			return app
+		}
+		timeout := options.SSRTimeout
+		if timeout <= 0 {
+			timeout = envDuration("INERTIA_SSR_TIMEOUT", defaultSSRTimeout)
+		}
+		app.manager.EnableSsr(ssrURL, &http.Client{Timeout: timeout, Transport: validatingTransport{}})
+		// Same documents, same props, no SSR: the manager a failed SSR render
+		// degrades to. Two separate managers mean no request ever flips a shared
+		// manager's SSR setting while another request is rendering.
+		app.fallback = newManager(appURL, version, origin, useViteDev, assets)
+	}
+	return app
+}
+
+// newManager builds one manager with the root template and the Vite entry hooks.
+// Both the SSR manager and its fallback are built here so their documents can
+// never drift apart.
+func newManager(appURL, version, origin string, useViteDev bool, assets AssetFunc) *inertia.Inertia {
+	manager := inertia.New(appURL, rootTemplate, version, templateFS)
+	// Inertia v3 reads a JSON script, not a div attribute. Marshal with
+	// HTML escaping enabled so props cannot close the script element.
+	manager.ShareFunc("pageJSON", func(page any) (template.JS, error) {
+		raw, err := json.Marshal(page)
+		return template.JS(raw), err
+	})
+	if useViteDev {
+		// Vite injects CSS through its module graph in development.
+		manager.ShareFunc("viteHead", func() (template.HTML, error) { return "", nil })
+		manager.ShareFunc("viteScripts", func() (template.HTML, error) { return devViteScripts(origin), nil })
+		return manager
+	}
+	manager.ShareFunc("viteHead", func() (template.HTML, error) { return viteHead(assets) })
+	manager.ShareFunc("viteScripts", func() (template.HTML, error) { return viteScripts(assets) })
+	return manager
+}
+
+// validatingTransport checks the SSR response shape before inertia-go decodes
+// it. inertia-go accepts an empty JSON object as a successful render, which
+// would emit a blank document instead of degrading to client-side rendering, and
+// it does not bound the body it reads. A 2xx response must therefore be a JSON
+// object carrying both a "head" array of strings and a "body" string.
+type validatingTransport struct {
+	base http.RoundTripper
+}
+
+func (t validatingTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	response, err := base.RoundTrip(request)
+	if err != nil {
+		return nil, err
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		// Reject before http.Client can follow a redirect with the page props.
+		_ = response.Body.Close()
+		return nil, fmt.Errorf("inertia SSR: HTTP %d", response.StatusCode)
+	}
+	raw, err := io.ReadAll(io.LimitReader(response.Body, maxSSRResponseBytes+1))
+	_ = response.Body.Close()
+	if err != nil {
+		return nil, fmt.Errorf("inertia SSR: read response: %w", err)
+	}
+	if len(raw) > maxSSRResponseBytes {
+		return nil, errors.New("inertia SSR: response body is too large")
+	}
+	var payload struct {
+		Head *[]string `json:"head"`
+		Body *string   `json:"body"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, fmt.Errorf("inertia SSR: invalid response JSON: %w", err)
+	}
+	if payload.Head == nil || payload.Body == nil || strings.TrimSpace(*payload.Body) == "" {
+		return nil, errors.New("inertia SSR: response needs both a head array and a body string")
+	}
+	response.Body = io.NopCloser(bytes.NewReader(raw))
+	response.ContentLength = int64(len(raw))
+	return response, nil
+}
+
+// ssrOffManager returns the manager that renders without SSR: the fallback built
+// beside an SSR-enabled primary, or the primary itself when no SSR endpoint is
+// configured (it then never had SSR to begin with).
+func (a *App) ssrOffManager() *inertia.Inertia {
+	if a.fallback != nil {
+		return a.fallback
+	}
+	return a.manager
+}
+
+// WithProp returns a request carrying an extra Inertia prop through the
+// adapter's request context. It is evaluated immediately; a prop a page should
+// compute only when the client asks for it uses WithOptionalProp or
+// WithDeferredProp. A prop set through Render's Props map wins over the same
+// key set here.
+func (a *App) WithProp(r *http.Request, key string, value any) *http.Request {
+	return r.WithContext(a.manager.WithProp(r.Context(), key, value))
+}
+
+// WithOptionalProp returns a request whose prop is evaluated only during an
+// Inertia partial reload that asks for key; a full visit omits it. This is the
+// Inertia partial-reload contract: the client calls
+// router.reload({ only: ["comments"] }) and only then is value called.
+func (a *App) WithOptionalProp(r *http.Request, key string, value func() any) *http.Request {
+	return r.WithContext(a.manager.WithOptionalProp(r.Context(), key, sync.OnceValue(value)))
+}
+
+// WithDeferredProp returns a request whose prop is withheld from the initial
+// page (listed under deferredProps for group, "default" when omitted) and
+// loaded by the client's deferred partial reload; only that reload calls value.
+func (a *App) WithDeferredProp(r *http.Request, key string, value func() any, group ...string) *http.Request {
+	return r.WithContext(a.manager.WithDeferredProp(r.Context(), key, sync.OnceValue(value), group...))
+}
+
+// Location answers an Inertia location visit: an X-Inertia request gets 409
+// with X-Inertia-Location so the client performs a full location visit, and any
+// other request gets a 302 redirect.
+func (a *App) Location(w http.ResponseWriter, r *http.Request, url string) {
+	a.manager.Location(w, r, url)
+}
+
+// sharedProps computes the shared props for one request. The returned map is
+// fresh per call: nothing a handler mutates outlives the request.
+func (a *App) sharedProps(r *http.Request) Props {
+	if a.shared == nil {
+		return nil
+	}
+	return a.shared(r)
+}
+
+// envOr returns value when non-empty, else the trimmed environment variable name,
+// else fallback.
+func envOr(value, name, fallback string) string {
+	if trimmed := strings.TrimSpace(value); trimmed != "" {
+		return trimmed
+	}
+	if fromEnv := strings.TrimSpace(os.Getenv(name)); fromEnv != "" {
+		return fromEnv
+	}
+	return fallback
+}
+
+// envDuration parses a positive duration from the environment, falling back when
+// the variable is unset or invalid.
+func envDuration(name string, fallback time.Duration) time.Duration {
+	if raw := strings.TrimSpace(os.Getenv(name)); raw != "" {
+		if parsed, err := time.ParseDuration(raw); err == nil && parsed > 0 {
+			return parsed
+		}
+	}
+	return fallback
+}
+
+// escapeAttr escapes a value interpolated into a double-quoted HTML attribute or
+// an inline script string. Asset URLs come from the build manifest and the dev
+// origin from the environment, so neither is trusted verbatim.
+func escapeAttr(value string) string { return template.HTMLEscapeString(value) }
+
+// devViteScripts emits the module tags the Vite dev server serves. The React
+// Refresh preamble is normally injected into index.html by Vite's HTML
+// transform; this document is produced by the Go root template instead, so the
+// preamble is written here, before the client entry is imported.
+func devViteScripts(origin string) template.HTML {
+	preamble := `<script type="module">` +
+		`import { injectIntoGlobalHook } from "` + escapeAttr(origin) + `/@react-refresh";` +
+		`injectIntoGlobalHook(window);` +
+		`window.$RefreshReg$ = () => {};` +
+		`window.$RefreshSig$ = () => (type) => type;` +
+		`</script>`
+	return template.HTML(preamble + "\n" +
+		`<script type="module" src="` + escapeAttr(origin) + `/@vite/client"></script>` + "\n" +
+		`<script type="module" src="` + escapeAttr(origin+devClientEntry) + `"></script>` + "\n")
+}
+
+// viteHead links the built entry's stylesheets into the head. A missing manifest
+// returns the assets error, which the render path turns into a diagnostic 500.
+func viteHead(assets AssetFunc) (template.HTML, error) {
+	_, styles, err := assets()
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	for _, style := range styles {
+		b.WriteString(`<link rel="stylesheet" href="` + escapeAttr(style) + `">` + "\n")
+	}
+	return template.HTML(b.String()), nil
+}
+
+// viteScripts loads the built entry's module script.
+func viteScripts(assets AssetFunc) (template.HTML, error) {
+	scripts, _, err := assets()
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	for _, script := range scripts {
+		b.WriteString(`<script type="module" src="` + escapeAttr(script) + `"></script>` + "\n")
+	}
+	return template.HTML(b.String()), nil
+}

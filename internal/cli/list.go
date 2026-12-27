@@ -71,6 +71,12 @@ func runList(cmd *cobra.Command, args []string) error {
 			fmt.Fprintf(stdout, "  * %-8s v%s (applied %s)\n", module.Name, module.Version, module.AppliedAt)
 		}
 	}
+	if len(manifest.Pages) > 0 {
+		fmt.Fprintf(stdout, "\nPages in %s:\n", manifest.Name)
+		for _, page := range manifest.Pages {
+			fmt.Fprintf(stdout, "  * %-8s v%s (applied %s)\n", page.Name, page.Version, page.AppliedAt)
+		}
+	}
 	if len(manifest.Commands) > 0 {
 		fmt.Fprintf(stdout, "\nCommands in %s:\n", manifest.Name)
 		for _, command := range manifest.Commands {

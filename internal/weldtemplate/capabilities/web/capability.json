@@ -1,9 +1,16 @@
 {
   "name": "web",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "kind": "add",
-  "summary": "React + TypeScript + Vite frontend, served by the http capability.",
+  "summary": "React + TypeScript + Vite SPA frontend, served by the http capability.",
   "requires": ["http"],
+  "exclusiveGroup": "frontend",
+  "changes": [
+    {
+      "version": "0.6.0",
+      "summary": "web joins the frontend exclusive group: it cannot coexist with the inertia capability (shared frontend files, different page architecture), and adding either while the other is installed fails before any file is written."
+    }
+  ],
   "files": [
     { "path": "web/package.json", "source": "files/package.json" },
     { "path": "web/vite.config.ts", "source": "files/vite.config.ts" },

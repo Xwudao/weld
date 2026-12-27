@@ -137,8 +137,20 @@ type Capability struct {
 	Kind     Kind     `json:"kind"`
 	Summary  string   `json:"summary"`
 	Requires []string `json:"requires"`
-	Files    []File   `json:"files"`
-	Patches  []Patch  `json:"patches"`
+	// ExclusiveGroup names a mutually exclusive capability group. Two installed
+	// capabilities that declare the same non-empty group conflict, whichever
+	// order they are requested in: adding one when the other is installed (or in
+	// the same plan) fails before anything is written, and weld never removes the
+	// installed one. An empty group is unaffected.
+	ExclusiveGroup string  `json:"exclusiveGroup,omitempty"`
+	Files          []File  `json:"files"`
+	Patches        []Patch `json:"patches"`
+	// Pages lists page groups the capability ships and records, so the generated
+	// Loom graph mounts them exactly like one added with `weld add page <name>`.
+	// The page payload files themselves are ordinary capability files under
+	// internal/pages/<name> and web/src/pages/<Title>; this list only makes the
+	// page explicit in the manifest and therefore in the generated graph.
+	Pages []ShippedPage `json:"pages,omitempty"`
 	// PostInstall carries human-readable next steps shown after a successful
 	// install, for a capability whose payload needs a project generator to run
 	// (for example sqlc) before the project builds.
@@ -203,6 +215,13 @@ func (c *Capability) ChangesSince(from string) []Change {
 	return changes
 }
 
+// ShippedPage is one page group a capability ships and records, so the generated
+// dependency graph mounts it without a special case for the home page.
+type ShippedPage struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
 // DISpec is a capability's Loom dependency-graph contribution.
 type DISpec struct {
 	// Dir is the package directory the rendered sources are written to.
@@ -241,6 +260,30 @@ func (c *Catalog) Names() ([]string, error) {
 	}
 	sort.Strings(names)
 	return names, nil
+}
+
+// CapabilitiesInGroup returns every capability that declares group as its
+// exclusive group, in lexical order. It is the generic peer lookup the mutex
+// check uses, so a new exclusive group needs no special case in the planner.
+func (c *Catalog) CapabilitiesInGroup(group string) ([]*Capability, error) {
+	if group == "" {
+		return nil, nil
+	}
+	names, err := c.Names()
+	if err != nil {
+		return nil, err
+	}
+	var peers []*Capability
+	for _, name := range names {
+		capability, err := c.Get(name)
+		if err != nil {
+			return nil, err
+		}
+		if capability.ExclusiveGroup == group {
+			peers = append(peers, capability)
+		}
+	}
+	return peers, nil
 }
 
 // Get loads a single capability by name.
@@ -320,6 +363,22 @@ func (c *Capability) validate() error {
 		clean := path.Clean(dir)
 		if clean != dir || !strings.Contains(dir, "/") || strings.HasPrefix(dir, "/") {
 			return fmt.Errorf("capability %q: ownsPackages entry %q must be a clean relative directory path", c.Name, dir)
+		}
+	}
+	if c.ExclusiveGroup != "" {
+		if strings.TrimSpace(c.ExclusiveGroup) != c.ExclusiveGroup || strings.ContainsAny(c.ExclusiveGroup, " \t\r\n") {
+			return fmt.Errorf("capability %q: exclusiveGroup %q must be a non-empty name without whitespace", c.Name, c.ExclusiveGroup)
+		}
+	}
+	for _, page := range c.Pages {
+		if page.Name == "" || page.Version == "" {
+			return fmt.Errorf("capability %q: a pages entry needs a name and a version", c.Name)
+		}
+		if strings.ContainsAny(page.Name, "/\\") {
+			return fmt.Errorf("capability %q: page %q must be a single package name", c.Name, page.Name)
+		}
+		if !semver.Valid(page.Version) {
+			return fmt.Errorf("capability %q: page %q has an invalid version %q", c.Name, page.Name, page.Version)
 		}
 	}
 	for _, change := range c.Changes {

@@ -85,6 +85,11 @@ func TestWatcherChangesAndDebounce(t *testing.T) {
 	for _, name := range []string{".git", ".weld", "node_modules", "web/node_modules"} {
 		writeWatchFile(t, dir, name+"/ignored.go", "ignored")
 	}
+	// Frontend build outputs are not backend sources: Vite writing the embedded
+	// client manifest or the Inertia SSR bundle must not restart the Go server.
+	for _, name := range []string{"internal/web/dist/assets/app.js", "internal/web/dist/.vite/manifest.json", "web/dist-ssr/app.js"} {
+		writeWatchFile(t, dir, name, "built")
+	}
 	poll(time.Second, false)
 	writeWatchFile(t, dir, "new/nested/app.go", "created")
 	poll(0, false)

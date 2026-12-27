@@ -1,0 +1,55 @@
+package config
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestInertiaSSRSettings(t *testing.T) {
+	cfg, err := fakeLoader(map[string]string{DefaultPath: ""}, nil).Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The typed settings are promoted only after both upgrade snippets land.
+	lookup := func(c *Config) InertiaSSR {
+		t.Helper()
+		settings, ok := any(c).(interface{ InertiaSettings() InertiaSSR })
+		if !ok {
+			t.Fatal("merge the inertia configfields and configenv upgrade snippets")
+		}
+		return settings.InertiaSettings()
+	}
+	if ssr := lookup(cfg); ssr.Endpoint() != "" || ssr.Port != 13714 || ssr.Timeout != 2*time.Second {
+		t.Fatal("wrong SSR defaults")
+	}
+	files := map[string]string{DefaultPath: "inertia:\n  ssr:\n    enabled: true\n    host: '::1'\n    port: 13900\n    timeout: 750ms\n"}
+	cfg, err = fakeLoader(files, nil).Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ssr := lookup(cfg); ssr.Endpoint() != "http://[::1]:13900/render" || ssr.Timeout != 750*time.Millisecond {
+		t.Fatal("wrong YAML settings")
+	}
+	cfg, err = fakeLoader(files, map[string]string{"INERTIA_SSR_HOST": "127.0.0.1", "INERTIA_SSR_PORT": "13901", "INERTIA_SSR_TIMEOUT": "1s"}).Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ssr := lookup(cfg); ssr.Endpoint() != "http://127.0.0.1:13901/render" || ssr.Timeout != time.Second {
+		t.Fatal("environment overrides ignored")
+	}
+	cfg, err = fakeLoader(files, map[string]string{"INERTIA_SSR_ENABLED": "false"}).Load("")
+	if err != nil || lookup(cfg).Endpoint() != "" {
+		t.Fatal("expected CSR")
+	}
+	for _, field := range []string{"port: 0", "port: 65536", "timeout: 0s", "timeout: -2s", "host: https://sentinel"} {
+		if _, err := fakeLoader(map[string]string{DefaultPath: "inertia:\n  ssr:\n    " + field + "\n"}, nil).Load(""); err == nil || strings.Contains(err.Error(), "sentinel") {
+			t.Fatalf("expected redacted error for invalid YAML settings")
+		}
+	}
+	for key, value := range map[string]string{"INERTIA_SSR_PORT": "65536", "INERTIA_SSR_TIMEOUT": "-1s", "INERTIA_SSR_HOST": "https://sentinel", "INERTIA_SSR_ENABLED": "sentinel"} {
+		if _, err = fakeLoader(files, map[string]string{key: value}).Load(""); err == nil || strings.Contains(err.Error(), "sentinel") {
+			t.Errorf("expected redacted error for %s", key)
+		}
+	}
+}

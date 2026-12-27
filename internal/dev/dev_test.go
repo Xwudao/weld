@@ -48,6 +48,27 @@ func TestSpecsBackendCustomCommandAndArgs(t *testing.T) {
 	}
 }
 
+func TestInertiaDevOriginOnlyOnBackend(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "web"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &projectcfg.Config{Dev: projectcfg.DevConfig{Frontend: projectcfg.DevFrontendConfig{Cmd: "run dev --port 5199"}}}
+	for _, inertia := range []bool{true, false} {
+		got, err := specs(Request{Dir: dir, Config: cfg, FrontendInstalled: true, Inertia: inertia})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var want []string
+		if inertia {
+			want = []string{"WELD_VITE_ORIGIN=http://localhost:5199"}
+		}
+		if !reflect.DeepEqual(got[0].Env, want) || len(got[1].Env) != 0 {
+			t.Fatalf("unexpected process environment: %+v", got)
+		}
+	}
+}
+
 func TestSpecsFrontendRequiresInstalledCapability(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "web"), 0o755); err != nil {

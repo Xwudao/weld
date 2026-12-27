@@ -1,0 +1,19 @@
+import { Head } from '@inertiajs/react'
+
+import DefaultLayout from '../../layouts/DefaultLayout'
+
+interface Props {
+  title: string
+}
+
+export default function Home({ title }: Props) {
+  return (
+    <DefaultLayout>
+      <Head title={title} />
+      <main className="page">
+        <h1>{title}</h1>
+        <p>Built with Go, React and Inertia. Edit this page and add pages with `weld add page &lt;name&gt;`.</p>
+      </main>
+    </DefaultLayout>
+  )
+}

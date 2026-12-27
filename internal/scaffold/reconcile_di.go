@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/Xwudao/weld/internal/project"
@@ -111,6 +112,43 @@ func diModules(manifest *project.Manifest) []template.DIModule {
 	return modules
 }
 
+// diReservedImportNames are the import names the generated graph already uses,
+// so a page alias never shadows one of them.
+var diReservedImportNames = map[string]bool{
+	"context": true, "errors": true, "nethttp": true, "os": true, "strings": true,
+	"loom": true, "config": true, "cron": true, "httpserver": true, "httpx": true,
+	"web": true, "logging": true, "pgxpool": true, "data": true, "migrate": true,
+	"seeder": true, "inertiaapp": true, "di": true,
+}
+
+// diPages turns the manifest's page groups into the graph contribution a
+// capability's DI template renders, with an import alias that cannot collide
+// with a business module package of the same name (internal/modules/articles and
+// internal/pages/articles may coexist; the page is imported as articlespage).
+func diPages(manifest *project.Manifest, modules []template.DIModule) []template.DIPage {
+	if len(manifest.Pages) == 0 {
+		return nil
+	}
+	used := make(map[string]bool, len(modules)+len(diReservedImportNames))
+	for name := range diReservedImportNames {
+		used[name] = true
+	}
+	for _, module := range modules {
+		used[module.Name] = true
+	}
+	pages := make([]template.DIPage, 0, len(manifest.Pages))
+	for _, page := range manifest.Pages {
+		base := page.Name + "page"
+		alias := base
+		for suffix := 2; used[alias]; suffix++ {
+			alias = base + strconv.Itoa(suffix)
+		}
+		used[alias] = true
+		pages = append(pages, template.DIPage{Name: page.Name, Title: template.ExportName(page.Name), Alias: alias})
+	}
+	return pages
+}
+
 // reconcileDI renders the dependency graph of every installed capability that
 // declares one, against the installed capability set.
 //
@@ -140,6 +178,7 @@ func reconcileDI(req Request, manifest *project.Manifest, present map[string]boo
 			Version: capability.Version,
 			Caps:    template.CapabilitySet(present),
 			Modules: diModules(manifest),
+			Pages:   diPages(manifest, diModules(manifest)),
 		}
 		graph, err := capability.RenderDIGraph(vars)
 		if err != nil {

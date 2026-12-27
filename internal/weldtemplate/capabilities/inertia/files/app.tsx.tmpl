@@ -1,0 +1,35 @@
+import { createInertiaApp } from '@inertiajs/react'
+import { StrictMode, type ComponentType, type ReactElement } from 'react'
+
+import './styles/index.css'
+
+/**
+ * Pages live under src/pages and load on demand, so one build serves every
+ * Inertia page Go renders. The pattern mirrors the component name Go passes
+ * (Home/Index -> ./pages/Home/Index.tsx); co-located tests are excluded so they
+ * are not built as pages.
+ */
+const pages = import.meta.glob<{ default: ComponentType<any> }>([
+  './pages/**/*.tsx',
+  '!./pages/**/*.test.tsx',
+])
+
+/**
+ * The single entry for both the browser and the SSR process: @inertiajs/vite
+ * wraps this call into a render server. Everything here must run without
+ * `window` or `document` at module scope and must not keep per-request state
+ * between server renders.
+ */
+createInertiaApp({
+  resolve: async (name) => {
+    const load = pages[`./pages/${name}.tsx`]
+    if (!load) {
+      throw new Error(`Inertia page not found: ${name} (expected ./pages/${name}.tsx)`)
+    }
+    const module = await load()
+    return module.default
+  },
+  title: (title) => (title ? `${title} · __name__` : '__name__'),
+  withApp: (app, { ssr }): ReactElement =>
+    ssr ? app : <StrictMode>{app}</StrictMode>,
+})

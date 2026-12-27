@@ -25,7 +25,7 @@ func newDockerCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			files, err := docker.Files(dir, cfg, manifest.HasCapability("web"), manifest.HasCapability("http"))
+			files, err := docker.FilesWithFrontend(dir, cfg, manifest.FrontendKind(), manifest.HasCapability("http"))
 			if err != nil {
 				return err
 			}

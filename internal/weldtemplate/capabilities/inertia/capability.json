@@ -1,0 +1,74 @@
+{
+  "name": "inertia",
+  "version": "0.3.0",
+  "changes": [
+    {
+      "version": "0.3.0",
+      "summary": "Go and Bun share inertia.ssr in config.yml. Each SSR service binds its own host and port at runtime without rebuilding.",
+      "actions": [
+        "Merge both configfields and configenv snippets into internal/config/config.go, then add the inertia.ssr block to config.yml and config.example.yml.",
+        "Rebuild and deploy the new SSR bundle. Run Go and Bun from the same working directory or pass --config to both.",
+        "Existing Dockerfiles: set INERTIA_SSR_HOST=0.0.0.0 in the isolated Bun runtime stage, not just the frontend build stage."
+      ]
+    },
+    {
+      "version": "0.2.0",
+      "summary": "Separate Vite sessions from APP_ENV, proxy page forms, harden SSR fallback and clean client builds.",
+      "actions": [
+        "Update the CSR branch in internal/inertiaapp/template/app.gohtml to emit the Inertia v3 application/json script with pageJSON before the empty app div (see the seam diff).",
+        "Use the updated weld dev or set WELD_VITE_ORIGIN for a manually started Vite backend.",
+        "In Makefile web-build, run pnpm --prefix web run typecheck before build:client and publish the bundle via a temporary file and rename.",
+        "For a customized home test, construct &Page{app: testApp()} instead of binding the test to NewPage's signature."
+      ]
+    }
+  ],
+  "kind": "add",
+  "summary": "React + Inertia v3 pages rendered by Go, with Vite assets and optional Bun SSR, served by the http capability.",
+  "requires": ["http"],
+  "exclusiveGroup": "frontend",
+  "pages": [
+    { "name": "home", "version": "0.1.1" }
+  ],
+  "files": [
+    { "path": "internal/config/inertia.go", "source": "files/inertia_config.go.tmpl" },
+    { "path": "internal/config/inertia_test.go", "source": "files/inertia_config_test.go.tmpl" },
+    { "path": "web/plugins/ssr-server.ts", "source": "files/ssr-server.ts" },
+    { "path": "internal/inertiaapp/app.go", "source": "files/inertiaapp_app.go.tmpl" },
+    { "path": "internal/inertiaapp/render.go", "source": "files/inertiaapp_render.go.tmpl" },
+    { "path": "internal/inertiaapp/notfound.go", "source": "files/inertiaapp_notfound.go.tmpl" },
+    { "path": "internal/inertiaapp/shared.go", "source": "files/inertiaapp_shared.go.tmpl", "role": "seam" },
+    { "path": "internal/inertiaapp/template/app.gohtml", "source": "files/inertiaapp_template_app.gohtml", "role": "seam" },
+    { "path": "internal/inertiaapp/app_test.go", "source": "files/inertiaapp_app_test.go.tmpl" },
+    { "path": "internal/inertiaapp/render_test.go", "source": "files/inertiaapp_render_test.go.tmpl" },
+    { "path": "internal/pages/home/page.go", "source": "files/pages_home_page.go.tmpl", "role": "seam" },
+    { "path": "internal/pages/home/page_test.go", "source": "files/pages_home_page_test.go.tmpl", "role": "seam" },
+    { "path": "internal/web/assets.go", "source": "files/web_assets.go.tmpl" },
+    { "path": "internal/web/manifest.go", "source": "files/web_manifest.go.tmpl" },
+    { "path": "internal/web/web.go", "source": "files/web_web.go.tmpl" },
+    { "path": "internal/web/web_test.go", "source": "files/web_web_test.go.tmpl" },
+    { "path": "internal/web/manifest_test.go", "source": "files/web_manifest_test.go.tmpl" },
+    { "path": "internal/web/dist/.gitkeep", "source": "files/dist.gitkeep" },
+    { "path": "web/package.json", "source": "files/package.json" },
+    { "path": "web/tsconfig.json", "source": "files/tsconfig.json" },
+    { "path": "web/vite.config.ts", "source": "files/vite.config.ts" },
+    { "path": "web/inertia.html", "source": "files/inertia.html" },
+    { "path": "web/plugins/dev-proxy.ts", "source": "files/dev-proxy.ts" },
+    { "path": "web/plugins/ssr-single-file.ts", "source": "files/ssr-single-file.ts" },
+    { "path": "web/scripts/check-ssr-bundle.mjs", "source": "files/check-ssr-bundle.mjs" },
+    { "path": "web/src/app.tsx", "source": "files/app.tsx.tmpl", "role": "seam" },
+    { "path": "web/src/pages/Home/Index.tsx", "source": "files/pages_Home_Index.tsx.tmpl", "role": "seam" },
+    { "path": "web/src/pages/NotFound.tsx", "source": "files/pages_NotFound.tsx.tmpl", "role": "seam" },
+    { "path": "web/src/pages/Error.tsx", "source": "files/pages_Error.tsx.tmpl", "role": "seam" },
+    { "path": "web/src/layouts/DefaultLayout.tsx", "source": "files/DefaultLayout.tsx.tmpl", "role": "seam" },
+    { "path": "web/src/styles/index.css", "source": "files/index.css", "role": "seam" }
+  ],
+  "patches": [
+    { "path": "config.yml", "marker": "config", "source": "files/config.snippet", "bootstrap": "config.example.yml" },
+    { "path": "config.example.yml", "marker": "config", "source": "files/config.snippet" },
+    { "path": "internal/config/config.go", "marker": "configfields", "source": "files/config_fields.snippet" },
+    { "path": "internal/config/config.go", "marker": "configenv", "source": "files/config_env.snippet" },
+    { "path": "Makefile", "marker": "web", "source": "files/Makefile.snippet" },
+    { "path": ".gitignore", "marker": "web", "source": "files/gitignore.snippet" },
+    { "path": "go.mod", "marker": "deps", "source": "files/go.mod.snippet" }
+  ]
+}

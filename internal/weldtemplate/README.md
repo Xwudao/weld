@@ -210,6 +210,19 @@ capabilities/
     files/         internal/objectstore (streaming S3-compatible client),
                    internal/config/storage.go,
                    internal/di/storage_provider.go (stable Loom seam), README
+  inertia/         kind: add    -> React 19 + Inertia v3 frontend, requires http,
+                   exclusiveGroup "frontend" (mutually exclusive with web)
+    capability.json pages: home@0.1.1
+    config/         inertia.ssr typed settings, configfields/configenv and YAML marker patches
+    files/         internal/inertiaapp (App, Render/RenderStatus/NotFound/Error,
+                   per-request shared props seam, root document template seam,
+                   two SSR/fallback managers, validating SSR transport),
+                   internal/web (embedded client assets + Inertia not-found hook),
+                   internal/pages/home (shipped page group seam),
+                   web/ (React app, DefaultLayout, Home/NotFound/Error pages,
+                   Vite config with the single-file SSR plugin, runtime Bun listener and dev proxy,
+                   check-ssr-bundle script, package.json, inertia.html),
+                   Makefile / gitignore / go.mod snippets, README
 
 modules/           per-name    -> `weld add module <name>` payload (not a capability)
   module.json      files: internal/modules/<name> (typed DTOs, Service seam,
@@ -228,6 +241,12 @@ commands/          per-name    -> `weld add command <name>` / `--command` payloa
                    includes the shared commonModule but never the HTTP server
                    or the cron scheduler — so it is capability independent and a
                    later `weld add` never has to rewrite it.
+
+pages/             per-name    -> `weld add page <name>` payload (not a capability)
+  page.json        files: internal/pages/<name> (Page, NewPage, Register +
+                   httptest test) and web/src/pages/<Title>/Index.tsx, written
+                   under page:<name> with the seam role; requires inertia, and
+                   the Loom graph mounts the page through Register
 ```
 
 `base` is pure CLI: it never imports `net/http` and ships no configuration. It
@@ -590,6 +609,22 @@ return 404 instead of the HTML shell, and only browser navigations fall back to
 `index.html`. It keeps that exclusion even though a more specific `/api/` route
 wins on the mux, because an uninstalled API must not answer with the SPA.
 
+`inertia` replaces that SPA surface with Go-rendered Inertia pages. Its
+`internal/inertiaapp` manages two Inertia managers (SSR on and SSR off) so a
+failed or slow SSR request degrades to the data-page document instead of
+answering 502 or mutating shared state; the SSR response is validated and
+bounded by a transport wrapper because inertia-go accepts `{}` as success.
+`internal/inertiaapp/shared.go` (per-request shared props) and
+`internal/inertiaapp/template/app.gohtml` (root document) are seams, and the
+Loom server graph mounts `web.Handler(httpserver.APIPrefix, inertiaApp.NotFoundHandler())`:
+unknown browser navigations render the `NotFound` Inertia page with status 404,
+while `/api/`, non-HTML requests and static-resource paths keep a plain 404.
+The Vite client build is embedded under `internal/web/dist` (manifest entry
+`inertia.html`); `weld build` runs `build:client`, `build:ssr` and
+`check:ssr-bundle` and places the single-file SSR bundle at `<output>/ssr/app.js`.
+The `web` and `inertia` descriptors both declare `exclusiveGroup: "frontend"`;
+the planner refuses to install one beside the other or in the same request.
+
 ## The shared response envelope
 
 A DTO that implements `Validate() error` is validated automatically after
@@ -634,6 +669,29 @@ server graph and the command group resolves the same `Service` from its own
 stable command graph.
 
 The module is recorded in `weld.json`'s `modules` list, not the capability list.
+
+## Inertia page groups (`pages/`)
+
+`pages/` is the per-name template behind `weld add page <name>` and the shipped
+`home` page of the `inertia` capability. A page group is the UI sibling of a
+business module: `internal/pages/<name>` holds a `Page` type, a `NewPage`
+constructor injected by Loom and a `Register(*httpx.Router)` method, while
+`web/src/pages/<Title>/Index.tsx` is the React component Go renders by the name
+`<Title>/Index` (`import.meta.glob` resolves it in `web/src/app.tsx`). The page
+files are recorded in `weld.json` under `page:<name>` with the seam role and
+recorded in the manifest's `pages` list, so the Loom graph mounts them from the
+manifest with no per-capability special case and no later add or upgrade
+rewrites them. Pages inject services through Loom (`NewPage(app, service)`) and
+read data from the service, never by calling the app's own `/api` over HTTP.
+`--adopt` registers a hand-written package whose `CheckPageContract` passes
+(type `Page`, `NewPage`, method `Register`) without writing any file.
+
+Capability descriptors may also ship pages: `inertia` lists
+`"pages": [{"name": "home", "version": "0.1.0"}]` beside its `files`, and the
+planner records them on install like `weld add page home` would. The
+`exclusiveGroup` field on a capability descriptor is validated (non-empty, no
+whitespace) and drives the planner's conflict check for every group, so the
+`web`/`inertia` exclusion is not hard-coded.
 
 ## CRUD resources (`crud/`)
 

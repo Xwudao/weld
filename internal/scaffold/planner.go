@@ -31,20 +31,56 @@ type planner struct {
 	// planned, so a capability's conditional payload follows the set that will
 	// exist once the plan is applied.
 	present map[string]bool
+	// initial is the installed set before this plan. The exclusive-group check
+	// distinguishes "already installed" from "conflicts within this request" by
+	// it, so the error names the right cause.
+	initial map[string]bool
 	// migrations allocates goose versions per migration directory, created on
 	// first use so a plan that ships no migration never reads the project.
 	migrations map[string]*migration.Allocator
 }
 
 func newPlanner(req Request, manifest *project.Manifest, result *Result) *planner {
+	present := installedSet(manifest)
+	initial := make(map[string]bool, len(present))
+	for name := range present {
+		initial[name] = true
+	}
 	return &planner{
 		req:      req,
 		manifest: manifest,
 		result:   result,
 		planned:  map[string][]byte{},
 		index:    map[string]int{},
-		present:  installedSet(manifest),
+		present:  present,
+		initial:  initial,
 	}
+}
+
+// checkExclusive rejects installing a capability whose exclusive group another
+// capability already claims. The peer is looked up in the catalog, so an old
+// manifest that recorded `web` before the group was declared still conflicts
+// with `inertia`, and the check applies to every group, not a hard-coded pair.
+// Planning writes nothing, so a conflict found after a dependency was planned
+// still leaves the project untouched.
+func (p *planner) checkExclusive(capability *template.Capability) error {
+	if capability.ExclusiveGroup == "" {
+		return nil
+	}
+	peers, err := p.req.Catalog.CapabilitiesInGroup(capability.ExclusiveGroup)
+	if err != nil {
+		return err
+	}
+	for _, peer := range peers {
+		if peer.Name == capability.Name || !p.present[peer.Name] {
+			continue
+		}
+		if p.initial[peer.Name] {
+			return fmt.Errorf("cannot add %q: %s capability %q is already installed", capability.Name, capability.ExclusiveGroup, peer.Name)
+		}
+		return fmt.Errorf("cannot add %q: %s capability %q conflicts with it; install only one capability in the %q group", capability.Name, capability.ExclusiveGroup, peer.Name, capability.ExclusiveGroup)
+	}
+	return nil
 }
 
 // upsert records an operation, replacing an existing operation for the same path.

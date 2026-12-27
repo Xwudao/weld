@@ -1,0 +1,254 @@
+package inertiaapp
+
+import (
+	"bytes"
+	"errors"
+	"net/http"
+	"net/url"
+	"strconv"
+
+	inertia "github.com/petaki/inertia-go"
+
+	"__module__/internal/httpx"
+	"__module__/internal/web"
+)
+
+// Props is the page props map a page handler passes to Render. The rendered page
+// object carries the shared props merged with these; a page prop wins over a
+// shared prop of the same name.
+type Props map[string]any
+
+// RenderOption adjusts one render.
+type RenderOption func(*renderConfig)
+
+// renderConfig is the resolved options of one Render call.
+type renderConfig struct {
+	withoutSSR bool
+}
+
+// WithoutSSR renders the page from the data-page document without asking the
+// SSR process. It is for a page whose props are per-user or whose component the
+// SSR process cannot render; access control still runs in Go before Render, so
+// disabling SSR never disables a guard.
+func WithoutSSR() RenderOption {
+	return func(config *renderConfig) { config.withoutSSR = true }
+}
+
+// Render answers one Inertia request with 200 OK.
+func (a *App) Render(w http.ResponseWriter, r *http.Request, component string, props Props, options ...RenderOption) {
+	a.RenderStatus(w, r, http.StatusOK, component, props, options...)
+}
+
+// RenderStatus answers one Inertia request with an explicit HTTP status.
+//
+// status is the status of the *page*, not of the render: inertia-go writes both
+// the document and the page object with a plain Write, which net/http turns into
+// a 200, so the status is applied here (a 404 page must not arrive as 200).
+//
+// The request is served through the Inertia middleware of the chosen manager,
+// so an X-Inertia visit becomes the JSON page object, a stale asset version is a
+// 409 the client answers with a full reload, and a browser navigation is the
+// root document. SSR failure degrades to client-side rendering of the same page;
+// only a render failure on both managers is a 500.
+func (a *App) RenderStatus(w http.ResponseWriter, r *http.Request, status int, component string, props Props, options ...RenderOption) {
+	w.Header().Set("Cache-Control", "no-store")
+	config := renderConfig{}
+	for _, option := range options {
+		if option != nil {
+			option(&config)
+		}
+	}
+	primary, fallback := a.manager, a.fallback
+	if config.withoutSSR {
+		primary, fallback = a.ssrOffManager(), nil
+	}
+
+	merged := make(map[string]any, len(props)+8)
+	for key, value := range a.sharedProps(r) {
+		merged[key] = value
+	}
+	for key, value := range props {
+		merged[key] = value
+	}
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		a.render(w, r, primary, fallback, status, component, merged)
+	})
+	primary.Middleware(handler).ServeHTTP(w, r)
+}
+
+// render writes one page. It is called inside the Inertia middleware, so an
+// X-Inertia request reaches it only after the version check passed.
+func (a *App) render(w http.ResponseWriter, r *http.Request, primary, fallback *inertia.Inertia, status int, component string, props map[string]any) {
+	if r.Header.Get(inertia.HeaderInertia) != "" {
+		// An X-Inertia visit wants the JSON page object and nothing else, and it
+		// never asks the SSR endpoint.
+		target := w
+		if status != http.StatusOK {
+			target = &forcedStatusWriter{ResponseWriter: w, status: status}
+		}
+		if err := primary.Render(target, r, component, props); err != nil {
+			a.fail(w, r, component, err)
+		}
+		return
+	}
+
+	// The document is buffered: a failed SSR render must not leave a half-written
+	// HTML response, and the fallback can then render the very same page from
+	// scratch.
+	buffer := newBufferedResponse()
+	err := primary.Render(buffer, r, component, props)
+	// inertia-go returns the SSR client's *url.Error directly. Do not
+	// retry serialization or template errors (including wrapped URL errors).
+	if transportErr, ok := err.(*url.Error); ok && fallback != nil {
+		if r.Context().Err() != nil {
+			return
+		}
+		if a.logger != nil {
+			reason := "request_failed"
+			if transportErr.Timeout() {
+				reason = "timeout"
+			}
+			a.logger.Warn("inertia SSR render failed; falling back to client-side rendering",
+				"reason", reason, "component", component)
+		}
+		buffer = newBufferedResponse()
+		err = fallback.Render(buffer, r, component, props)
+	}
+	if err != nil {
+		a.fail(w, r, component, err)
+		return
+	}
+	if r.Context().Err() != nil {
+		return
+	}
+
+	body := buffer.body.Bytes()
+	header := w.Header()
+	for key, values := range buffer.Header() {
+		if http.CanonicalHeaderKey(key) == "Content-Length" {
+			// The buffered length described the pre-rewrite body; Set below
+			// replaces it with the length actually written.
+			continue
+		}
+		header[key] = append([]string(nil), values...)
+	}
+	// The document is per-request truth (per-request props, an SSR body that may
+	// change with the SSR process), so nothing in front of the process may cache it.
+	header.Set("Cache-Control", "no-store")
+	header.Set("Content-Length", strconv.Itoa(len(body)))
+
+	out := buffer.status
+	if out == 0 {
+		out = http.StatusOK
+	}
+	if status != http.StatusOK {
+		out = status
+	}
+	w.WriteHeader(out)
+	if r.Method == http.MethodHead {
+		return
+	}
+	_, _ = w.Write(body)
+}
+
+// Error answers a page handler failure without leaking internal details.
+//
+// A 404-mapped error renders the NotFound page; any other *httpx.HTTPError
+// carries a status and a client-safe message, so the Error page shows them; an
+// unexpected error is logged and rendered as a generic 500 page, its message
+// never reaching the browser.
+func (a *App) Error(w http.ResponseWriter, r *http.Request, err error) {
+	var httpErr *httpx.HTTPError
+	if errors.As(err, &httpErr) && httpErr.Status >= 400 && httpErr.Status <= 599 {
+		if httpErr.Status == http.StatusNotFound {
+			a.NotFound(w, r)
+			return
+		}
+		a.RenderStatus(w, r, httpErr.Status, "Error", Props{
+			"status":  httpErr.Status,
+			"message": httpErr.Message,
+		})
+		return
+	}
+	if a.logger != nil {
+		a.logger.Error("inertia page failed",
+			"request_id", httpx.RequestIDFrom(r.Context()))
+	}
+	a.RenderStatus(w, r, http.StatusInternalServerError, "Error", Props{
+		"status": http.StatusInternalServerError,
+	})
+}
+
+// fail reports a render failure: the operator gets the error in the log, the
+// client a generic message. A missing client build gets an actionable hint
+// instead of the opaque blank page an unbuilt project would otherwise serve.
+func (a *App) fail(w http.ResponseWriter, r *http.Request, component string, err error) {
+	if a.logger != nil {
+		a.logger.Error("inertia page render failed", "component", component)
+	}
+	if errors.Is(err, web.ErrAssetsUnavailable) {
+		http.Error(w, "frontend assets are missing; build the frontend (run: weld build)", http.StatusInternalServerError)
+		return
+	}
+	http.Error(w, "page could not be rendered", http.StatusInternalServerError)
+}
+
+// forcedStatusWriter writes everything going through it with one HTTP status.
+// inertia-go renders the page object with a plain Write and never calls
+// WriteHeader, so net/http would answer 200 OK; the wrapper is what makes a 404
+// page object reach the client as a 404. The first WriteHeader wins, like
+// net/http, and Unwrap keeps the underlying writer reachable for anything that
+// inspects the response.
+type forcedStatusWriter struct {
+	http.ResponseWriter
+	status      int
+	wroteHeader bool
+}
+
+func (w *forcedStatusWriter) WriteHeader(int) {
+	if w.wroteHeader {
+		return
+	}
+	w.wroteHeader = true
+	w.ResponseWriter.WriteHeader(w.status)
+}
+
+func (w *forcedStatusWriter) Write(p []byte) (int, error) {
+	if !w.wroteHeader {
+		w.WriteHeader(w.status)
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *forcedStatusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// bufferedResponse captures a rendered document so a failed SSR render can be
+// thrown away and the fallback rendered from scratch. WriteHeader keeps the
+// first status, like net/http, and Flush is a no-op because nothing is committed.
+type bufferedResponse struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func newBufferedResponse() *bufferedResponse {
+	return &bufferedResponse{header: make(http.Header)}
+}
+
+func (b *bufferedResponse) Header() http.Header { return b.header }
+
+func (b *bufferedResponse) WriteHeader(status int) {
+	if b.status == 0 {
+		b.status = status
+	}
+}
+
+func (b *bufferedResponse) Write(p []byte) (int, error) {
+	if b.status == 0 {
+		b.status = http.StatusOK
+	}
+	return b.body.Write(p)
+}
+
+func (b *bufferedResponse) Flush() {}

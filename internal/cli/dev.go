@@ -14,8 +14,9 @@ func newDevCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "dev",
 		Short: "run the backend and frontend development servers together",
-		Long: `Run the backend and, when the web capability is installed, the frontend
-development server side by side.
+		Long: `Run the backend and, when a frontend (web or inertia) is installed, the
+frontend development server side by side. An Inertia project needs no separate
+SSR process in development: the Vite dev server exposes /__inertia_ssr itself.
 
 Settings come from the optional weld.yml (dev.backend, dev.frontend) with
 defaults derived from the installed capabilities: the backend runs ` + "`go run .`" + `
@@ -40,11 +41,14 @@ func runDev(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// The frontend only runs when the web capability is installed; a CLI-only
-	// project still gets its backend process.
-	frontendInstalled := false
+	// The frontend only runs when a frontend capability (web or inertia) is
+	// installed; a CLI-only project still gets its backend process. An Inertia
+	// project needs no third process: the Vite dev server serves its own
+	// /__inertia_ssr endpoint.
+	frontendInstalled, inertia := false, false
 	if manifest, loadErr := project.Load(dir); loadErr == nil {
-		frontendInstalled = manifest.HasCapability("web")
+		frontendInstalled = manifest.HasFrontend()
+		inertia = manifest.UsesInertia()
 	}
 
 	if err := runHooks(cmd, cfg, hook.EventDevPre, false); err != nil {
@@ -54,6 +58,7 @@ func runDev(cmd *cobra.Command, args []string) error {
 		Dir:               dir,
 		Config:            cfg,
 		FrontendInstalled: frontendInstalled,
+		Inertia:           inertia,
 		Stdin:             cmd.InOrStdin(),
 		Stdout:            cmd.OutOrStdout(),
 		Stderr:            cmd.ErrOrStderr(),

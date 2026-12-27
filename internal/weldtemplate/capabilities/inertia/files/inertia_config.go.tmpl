@@ -1,0 +1,113 @@
+package config
+
+import (
+	"errors"
+	"net"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+// Inertia holds the optional production renderer settings. Vite sessions use
+// the dev server regardless of whether production rendering is enabled.
+type Inertia struct {
+	SSR InertiaSSR `yaml:"ssr"`
+}
+
+// InertiaSSR describes a separately supervised Bun process, never a child of Go.
+type InertiaSSR struct {
+	Enabled bool          `yaml:"enabled"`
+	Host    string        `yaml:"host"`
+	Port    int           `yaml:"port"`
+	Timeout time.Duration `yaml:"timeout"`
+}
+
+const defaultSSRPort = 13714
+const defaultSSRTimeout = 2 * time.Second
+
+var ssrHostname = regexp.MustCompile(`^[a-zA-Z0-9_.-]+$`)
+
+// UnmarshalYAML distinguishes omitted fields from an explicit zero port or
+// timeout. An ephemeral listener would give Go and Bun different destinations.
+func (s *InertiaSSR) UnmarshalYAML(node *yaml.Node) error {
+	type plain InertiaSSR
+	value := plain{Host: "127.0.0.1", Port: defaultSSRPort, Timeout: defaultSSRTimeout}
+	if err := node.Decode(&value); err != nil {
+		return err
+	}
+	if value.Port == 0 || value.Timeout == 0 || value.Host == "" {
+		return errors.New("invalid inertia.ssr settings")
+	}
+	*s = InertiaSSR(value)
+	return nil
+}
+
+// InertiaSettings is promoted by the configfields marker. Older projects can
+// keep running with environment-only settings until they merge that marker.
+func (i Inertia) InertiaSettings() InertiaSSR { return i.SSR }
+
+// Endpoint is empty for CSR. A wildcard bind address is not a destination.
+func (s InertiaSSR) Endpoint() string {
+	if !s.Enabled {
+		return ""
+	}
+	host := s.Host
+	switch host {
+	case "", "0.0.0.0":
+		host = "127.0.0.1"
+	case "::":
+		host = "::1"
+	}
+	port := s.Port
+	if port == 0 {
+		port = defaultSSRPort
+	}
+	return "http://" + net.JoinHostPort(host, strconv.Itoa(port)) + "/render"
+}
+
+func (s *InertiaSSR) configure(lookup LookupEnvFunc) error {
+	if value, ok := lookup("INERTIA_SSR_ENABLED"); ok {
+		enabled, err := strconv.ParseBool(strings.TrimSpace(value))
+		if err != nil {
+			return errors.New("config: INERTIA_SSR_ENABLED must be a boolean")
+		}
+		s.Enabled = enabled
+	}
+	if host, ok := lookup("INERTIA_SSR_HOST"); ok {
+		s.Host = host
+	} else if s.Host == "" {
+		s.Host = "127.0.0.1"
+	}
+	s.Host = strings.TrimSpace(s.Host)
+	if net.ParseIP(s.Host) == nil && !ssrHostname.MatchString(s.Host) {
+		return errors.New("config: inertia.ssr.host must be a hostname or IP address without a port")
+	}
+	if value, ok := lookup("INERTIA_SSR_PORT"); ok {
+		port, err := strconv.ParseUint(strings.TrimSpace(value), 10, 16)
+		if err != nil || port == 0 {
+			return errors.New("config: INERTIA_SSR_PORT must be between 1 and 65535")
+		}
+		s.Port = int(port)
+	} else if s.Port == 0 {
+		s.Port = defaultSSRPort
+	}
+	if s.Port < 1 || s.Port > 65535 {
+		return errors.New("config: inertia.ssr.port must be between 1 and 65535")
+	}
+	if value, ok := lookup("INERTIA_SSR_TIMEOUT"); ok {
+		timeout, err := time.ParseDuration(strings.TrimSpace(value))
+		if err != nil || timeout <= 0 {
+			return errors.New("config: INERTIA_SSR_TIMEOUT must be a positive duration")
+		}
+		s.Timeout = timeout
+	} else if s.Timeout == 0 {
+		s.Timeout = defaultSSRTimeout
+	}
+	if s.Timeout < 0 {
+		return errors.New("config: inertia.ssr.timeout must be a positive duration")
+	}
+	return nil
+}

@@ -1,0 +1,19 @@
+import { Head } from '@inertiajs/react'
+
+import DefaultLayout from '../../layouts/DefaultLayout'
+
+interface Props {
+  title: string
+}
+
+export default function Index({ title }: Props) {
+  return (
+    <DefaultLayout>
+      <Head title={title} />
+      <main className="page">
+        <h1>{title}</h1>
+        <p>This is the __ModName__ page, rendered by Go and React with Inertia.</p>
+      </main>
+    </DefaultLayout>
+  )
+}

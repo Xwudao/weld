@@ -9,6 +9,9 @@ import (
 
 // installCapability plans one capability's files and patches, then records it.
 func (p *planner) installCapability(capability *template.Capability) error {
+	if err := p.checkExclusive(capability); err != nil {
+		return err
+	}
 	p.present[capability.Name] = true
 	vars := template.Vars{Name: p.manifest.Name, Module: p.manifest.Module, Version: capability.Version}
 	for _, file := range capability.Files {
@@ -41,6 +44,13 @@ func (p *planner) installCapability(capability *template.Capability) error {
 		}
 	}
 	p.manifest.AddCapability(project.CapabilityRef{Name: capability.Name, Version: capability.Version})
+	// A capability that ships page groups records them like `weld add page` does,
+	// so the regenerated graph mounts them with no per-capability special case.
+	for _, page := range capability.Pages {
+		if !p.manifest.HasPage(page.Name) {
+			p.manifest.AddPage(project.PageRef{Name: page.Name, Version: page.Version})
+		}
+	}
 	if len(capability.Generates) > 0 {
 		p.result.GenerateSQLC = true
 		for _, output := range capability.Generates {

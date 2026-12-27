@@ -36,8 +36,10 @@ type Request struct {
 	Dir string
 	// Config is the parsed weld.yml, or nil.
 	Config *projectcfg.Config
-	// FrontendInstalled reports whether the web capability is recorded.
+	// FrontendInstalled reports whether a frontend is installed.
 	FrontendInstalled bool
+	// Inertia opts the backend into Vite only for a supervised dev session.
+	Inertia bool
 	// Stdin carries control commands. A nil Stdin reads from os.Stdin.
 	Stdin io.Reader
 	// Stdout and Stderr receive the prefixed process output.
@@ -154,11 +156,15 @@ func specs(req Request) ([]spec, error) {
 		Dir:   frontendDir,
 		URL:   inferFrontendURL(frontendArgs),
 	})
+	if req.Inertia {
+		list[0].Env = []string{"WELD_VITE_ORIGIN=" + strings.TrimSuffix(list[1].URL, "/")}
+	}
 	return list, nil
 }
 
 // spec is one supervised process.
 type spec struct {
+	Env   []string
 	Name  string
 	Color string
 	Path  string
@@ -295,6 +301,9 @@ func (s *supervisor) start(name string) error {
 	}
 	cmd := exec.CommandContext(s.ctx, proc.spec.Path, proc.spec.Args...)
 	cmd.Dir = proc.spec.Dir
+	if len(proc.spec.Env) > 0 {
+		cmd.Env = append(cmd.Environ(), proc.spec.Env...)
+	}
 	configureProcess(cmd)
 
 	stdin, err := cmd.StdinPipe()

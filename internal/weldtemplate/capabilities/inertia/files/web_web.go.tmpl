@@ -1,0 +1,340 @@
+// Package web serves the __name__ frontend assets: the Vite build output
+// embedded at compile time and delivered over HTTP.
+//
+// An Inertia project has no index.html shell: Go renders every page document
+// (internal/inertiaapp). This package therefore only serves the built files
+// under their hashed URLs, and hands an unknown browser navigation to the
+// Inertia NotFound handler it is composed with. An unknown API path, a missing
+// asset or a non-browser request keeps a plain 404.
+//
+// The package owns no command and opens no socket. internal/httpserver wires
+// Handler into the application mux, and the "serve" command (owned by the http
+// capability) serves that mux.
+package web
+
+import (
+	"bytes"
+	"io"
+	"io/fs"
+	"mime"
+	"net/http"
+	"path"
+	"strconv"
+	"strings"
+)
+
+// assetsDir is the Vite build's asset directory. Every file below it carries a
+// content hash in its name, so its bytes never change under a given URL.
+const assetsDir = "assets"
+
+// immutableCache is the Cache-Control for a fingerprinted asset: a year, and no
+// revalidation, because a new build publishes a new URL rather than new bytes.
+const immutableCache = "public, max-age=31536000, immutable"
+
+// revalidateCache is the Cache-Control for an un-fingerprinted file: it must be
+// revalidated so a deploy is picked up.
+const revalidateCache = "no-cache"
+
+// encodingSidecar is one precompressed copy the build may write next to an
+// asset. ext is the filename suffix, encoding the Content-Encoding it carries.
+type encodingSidecar struct {
+	ext      string
+	encoding string
+}
+
+// sidecars lists the precompressed sidecars the build can emit, in preference
+// order: when a client accepts several, the earlier entry wins a quality tie
+// because brotli compresses better than gzip for the same level of effort.
+var sidecars = []encodingSidecar{
+	{ext: ".br", encoding: "br"},
+	{ext: ".gz", encoding: "gzip"},
+}
+
+// contentTypeByExt covers the extensions the build emits even on a machine whose
+// mime database is minimal, so a sidecar negotiation and the served asset keep
+// the real media type instead of a sniffed one.
+var contentTypeByExt = map[string]string{
+	".js":    "text/javascript; charset=utf-8",
+	".mjs":   "text/javascript; charset=utf-8",
+	".css":   "text/css; charset=utf-8",
+	".html":  "text/html; charset=utf-8",
+	".json":  "application/json",
+	".map":   "application/json",
+	".svg":   "image/svg+xml",
+	".ico":   "image/x-icon",
+	".png":   "image/png",
+	".jpg":   "image/jpeg",
+	".jpeg":  "image/jpeg",
+	".webp":  "image/webp",
+	".woff":  "font/woff",
+	".woff2": "font/woff2",
+}
+
+// Handler returns the HTTP handler for the embedded frontend build.
+//
+// reservedPrefix — the API mount, normally httpserver.APIPrefix — is reserved
+// for the API and the business modules: unknown paths under it return 404
+// instead of a page. notFound, when non-nil, is the Inertia NotFound handler: an
+// unknown browser navigation (GET/HEAD that accepts text/html, not a static
+// resource path) is delegated to it, so a page path gets the Inertia 404 page
+// with a real 404 status while every other request keeps the plain 404.
+//
+// The build writes a precompressed ".br" and ".gz" sidecar next to every
+// compressible asset, and all files are embedded in the binary. A request for
+// the plain path negotiates: a client that accepts brotli or gzip receives the
+// matching sidecar with the right Content-Encoding and no per-request
+// compression happens. A direct request for a sidecar is a 404, and the internal
+// ".vite" manifest (and any other dot-leading path) is never served.
+//
+// Fingerprinted assets under assets/ are served with an immutable, one-year
+// Cache-Control, while un-fingerprinted files are revalidated.
+func Handler(reservedPrefix string, notFound http.Handler) http.Handler {
+	return handler(dist, reservedPrefix, notFound)
+}
+
+func handler(assets fs.FS, reservedPrefix string, notFound http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isAPIPath(r.URL.Path, reservedPrefix) {
+			http.NotFound(w, r)
+			return
+		}
+		name := strings.TrimPrefix(r.URL.Path, "/")
+		// A client never asks for a sidecar: only the plain path negotiates an
+		// encoding, so a direct request for a compressed copy is a 404 rather
+		// than a second, misleading URL for the same asset.
+		if hasSidecarSuffix(name) {
+			http.NotFound(w, r)
+			return
+		}
+		if serveAssetPath(assets, w, r, name) {
+			return
+		}
+		// Unknown path. There is no SPA shell to fall back to: a browser
+		// navigation may render the Inertia NotFound page, anything else is 404.
+		if notFound != nil && isBrowserNavigation(r) && !isStaticResourcePath(r.URL.Path) {
+			notFound.ServeHTTP(w, r)
+			return
+		}
+		http.NotFound(w, r)
+	})
+}
+
+// serveAssetPath serves the embedded file name when name is a valid asset path,
+// preferring the best precompressed sidecar the client accepts. It reports
+// whether it wrote a response.
+func serveAssetPath(assets fs.FS, w http.ResponseWriter, r *http.Request, name string) bool {
+	// A path below the Vite asset directory or a hidden directory such as .vite
+	// is not publicly addressed by a URL: the manifest is build internals and the
+	// .vite/ directory name is not a route.
+	if name == "" || !fs.ValidPath(name) || hasHiddenSegment(name) {
+		return false
+	}
+	return serveAsset(assets, w, r, name)
+}
+
+// hasHiddenSegment reports whether any path segment starts with a dot, which
+// covers .vite/manifest.json, .gitkeep and editor or VCS leftovers.
+func hasHiddenSegment(name string) bool {
+	for _, segment := range strings.Split(name, "/") {
+		if strings.HasPrefix(segment, ".") {
+			return true
+		}
+	}
+	return false
+}
+
+// serveAsset writes the embedded file name, preferring the best precompressed
+// sidecar the client accepts. It reports whether it wrote a response.
+func serveAsset(assets fs.FS, w http.ResponseWriter, r *http.Request, name string) bool {
+	// The content type comes from the plain name; a sidecar's own extension
+	// would report application/gzip or application/octet-stream instead of the
+	// real media type.
+	contentType := contentTypeFor(name)
+	if contentType != "" {
+		explicit, wildcard := acceptedEncodings(r)
+		var chosen fs.File
+		var chosenInfo fs.FileInfo
+		var chosenEncoding string
+		best := 0.0
+		for _, sidecar := range sidecars {
+			f, info, ok := openAsset(assets, name+sidecar.ext)
+			if !ok {
+				continue
+			}
+			// A precompressed copy exists, so the body depends on Accept-Encoding
+			// and a shared cache must key on it whether or not this request takes
+			// the compressed copy.
+			w.Header().Set("Vary", "Accept-Encoding")
+			quality := encodingQuality(explicit, wildcard, sidecar.encoding)
+			if quality <= 0 || quality <= best {
+				_ = f.Close()
+				continue
+			}
+			if chosen != nil {
+				_ = chosen.Close()
+			}
+			best, chosen, chosenInfo, chosenEncoding = quality, f, info, sidecar.encoding
+		}
+		if chosen != nil {
+			defer chosen.Close()
+			w.Header().Set("Content-Type", contentType)
+			w.Header().Set("Content-Encoding", chosenEncoding)
+			serveContent(w, r, name, chosen, chosenInfo)
+			return true
+		}
+	}
+	f, info, ok := openAsset(assets, name)
+	if !ok {
+		return false
+	}
+	defer f.Close()
+	serveContent(w, r, name, f, info)
+	return true
+}
+
+// contentTypeFor reports the media type of an embedded asset by extension.
+func contentTypeFor(name string) string {
+	ext := strings.ToLower(path.Ext(name))
+	if value, ok := contentTypeByExt[ext]; ok {
+		return value
+	}
+	return mime.TypeByExtension(ext)
+}
+
+// cacheControlFor reports the Cache-Control value for an embedded asset. Files
+// under the Vite asset directory are content-hashed and can be cached
+// immutably; everything else is revalidated.
+func cacheControlFor(name string) string {
+	if strings.HasPrefix(name, assetsDir+"/") {
+		return immutableCache
+	}
+	return revalidateCache
+}
+
+// serveContent writes f with the standard-library file semantics: ranges,
+// If-Modified-Since and HEAD. The embedded FS is seekable, so the buffering
+// fallback only covers a generic fs.FS (such as a test double) that is not.
+func serveContent(w http.ResponseWriter, r *http.Request, name string, f fs.File, info fs.FileInfo) {
+	// Set the caching policy before ServeContent so it is present on 200, 206
+	// and 304 responses alike.
+	w.Header().Set("Cache-Control", cacheControlFor(name))
+	base := path.Base(name)
+	if seeker, ok := f.(io.ReadSeeker); ok {
+		http.ServeContent(w, r, base, info.ModTime(), seeker)
+		return
+	}
+	content, err := io.ReadAll(f)
+	if err != nil {
+		http.Error(w, "read embedded asset", http.StatusInternalServerError)
+		return
+	}
+	http.ServeContent(w, r, base, info.ModTime(), bytes.NewReader(content))
+}
+
+// openAsset opens one embedded file, rejecting directories and a missing entry.
+func openAsset(assets fs.FS, name string) (fs.File, fs.FileInfo, bool) {
+	f, err := assets.Open(name)
+	if err != nil {
+		return nil, nil, false
+	}
+	info, err := f.Stat()
+	if err != nil || info.IsDir() {
+		_ = f.Close()
+		return nil, nil, false
+	}
+	return f, info, true
+}
+
+// isAPIPath reports whether path belongs to the reserved API namespace. An
+// empty prefix reserves nothing, so a caller can disable the reservation.
+func isAPIPath(path, reservedPrefix string) bool {
+	reservedPrefix = strings.TrimSuffix(reservedPrefix, "/")
+	if reservedPrefix == "" {
+		return false
+	}
+	return path == reservedPrefix || strings.HasPrefix(path, reservedPrefix+"/")
+}
+
+// isStaticResourcePath reports whether path names a build artifact rather than an
+// Inertia page: everything below the Vite asset directory, and any path whose
+// last segment carries an extension.
+func isStaticResourcePath(path string) bool {
+	if path == "/"+assetsDir || strings.HasPrefix(path, "/"+assetsDir+"/") {
+		return true
+	}
+	if index := strings.LastIndex(path, "/"); index >= 0 {
+		path = path[index+1:]
+	}
+	return strings.Contains(path, ".")
+}
+
+// isBrowserNavigation reports whether r is a top-level browser request that may
+// render an Inertia page for an unknown path.
+func isBrowserNavigation(r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	return strings.Contains(r.Header.Get("Accept"), "text/html")
+}
+
+// hasSidecarSuffix reports whether name is a precompressed sidecar rather than
+// an asset the build is meant to reference.
+func hasSidecarSuffix(name string) bool {
+	for _, sidecar := range sidecars {
+		if strings.HasSuffix(name, sidecar.ext) {
+			return true
+		}
+	}
+	return false
+}
+
+// acceptedEncodings parses the request's Accept-Encoding header into the
+// explicit quality of each named coding plus the wildcard quality. A coding that
+// is neither named nor covered by the wildcard is not acceptable.
+func acceptedEncodings(r *http.Request) (map[string]float64, *float64) {
+	explicit := make(map[string]float64)
+	var wildcard *float64
+	for _, value := range r.Header.Values("Accept-Encoding") {
+		for _, item := range strings.Split(value, ",") {
+			parts := strings.Split(item, ";")
+			name := strings.TrimSpace(parts[0])
+			if name == "" {
+				continue
+			}
+
+			quality := 1.0
+			for _, parameter := range parts[1:] {
+				key, parameterValue, ok := strings.Cut(strings.TrimSpace(parameter), "=")
+				if !ok || !strings.EqualFold(strings.TrimSpace(key), "q") {
+					continue
+				}
+				parsed, err := strconv.ParseFloat(strings.TrimSpace(parameterValue), 64)
+				if err != nil || parsed < 0 || parsed > 1 {
+					quality = 0
+					break
+				}
+				quality = parsed
+			}
+
+			if name == "*" {
+				wildcard = &quality
+				continue
+			}
+			explicit[strings.ToLower(name)] = quality
+		}
+	}
+	return explicit, wildcard
+}
+
+// encodingQuality reports how much the request wants one coding: its explicit
+// quality, else the wildcard's, else zero. "gzip;q=0" and "*;q=0" must not
+// receive compressed content, which a plain substring check would get wrong.
+func encodingQuality(explicit map[string]float64, wildcard *float64, encoding string) float64 {
+	if quality, ok := explicit[encoding]; ok {
+		return quality
+	}
+	if wildcard != nil {
+		return *wildcard
+	}
+	return 0
+}

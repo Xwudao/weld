@@ -1,0 +1,151 @@
+package web
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"slices"
+	"strings"
+)
+
+// ManifestEntry is the Vite manifest key of the HTML document the Inertia client
+// entry is built from. The root document itself is rendered by Go
+// (internal/inertiaapp/template/app.gohtml); the manifest only names the hashed
+// scripts and stylesheets that entry built.
+const ManifestEntry = "inertia.html"
+
+// manifestPath is Vite's manifest inside the build output.
+const manifestPath = ".vite/manifest.json"
+
+// ErrAssetsUnavailable reports that the embedded client build is missing: the
+// project has not been built yet. The handlers turn it into an actionable page
+// error rather than a panic or an empty document.
+var ErrAssetsUnavailable = errors.New("web: frontend assets are unavailable")
+
+// manifestChunk is the subset of Vite's manifest.json needed to publish a client
+// entry: its hashed file, its stylesheets and the chunks it imports.
+type manifestChunk struct {
+	File    string   `json:"file"`
+	Src     string   `json:"src"`
+	IsEntry bool     `json:"isEntry"`
+	CSS     []string `json:"css"`
+	Imports []string `json:"imports"`
+}
+
+// EntryAssets returns the public URLs of the client entry script and every
+// stylesheet it (or a statically imported chunk) needs. entry is the manifest
+// key, normally ManifestEntry.
+func EntryAssets(entry string) ([]string, []string, error) {
+	return entryAssets(dist, entry)
+}
+
+// entryAssets reads the manifest out of assets. Every path taken from the
+// manifest is validated before it becomes a URL, so a malformed or hostile
+// manifest cannot inject a path outside the site root into the document.
+func entryAssets(assets fs.FS, entry string) (scripts []string, styles []string, err error) {
+	raw, err := fs.ReadFile(assets, manifestPath)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil, fmt.Errorf("%w: read Vite manifest: %v", ErrAssetsUnavailable, err)
+		}
+		return nil, nil, fmt.Errorf("web: read Vite manifest: %w", err)
+	}
+	var manifest map[string]manifestChunk
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		return nil, nil, fmt.Errorf("web: parse Vite manifest: %w", err)
+	}
+	key := entry
+	if _, ok := manifest[key]; !ok {
+		for manifestKey, candidate := range manifest {
+			if candidate.IsEntry && candidate.Src == entry {
+				key, ok = manifestKey, true
+				break
+			}
+		}
+		if !ok {
+			return nil, nil, fmt.Errorf("web: Vite manifest has no entry %q", entry)
+		}
+	}
+
+	seen := make(map[string]bool, len(manifest))
+	var walk func(current string) error
+	walk = func(current string) error {
+		if seen[current] {
+			return nil
+		}
+		seen[current] = true
+		item, exists := manifest[current]
+		if !exists {
+			return fmt.Errorf("web: Vite manifest is missing chunk %q imported by %q", current, entry)
+		}
+		if current == key {
+			url, err := assetURL(item.File)
+			if err != nil {
+				return err
+			}
+			scripts = append(scripts, url)
+		}
+		for _, css := range item.CSS {
+			url, err := assetURL(css)
+			if err != nil {
+				return err
+			}
+			if !slices.Contains(styles, url) {
+				styles = append(styles, url)
+			}
+		}
+		for _, imported := range item.Imports {
+			if err := walk(imported); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := walk(key); err != nil {
+		return nil, nil, err
+	}
+	if len(scripts) == 0 {
+		return nil, nil, fmt.Errorf("web: Vite manifest entry %q has no script", entry)
+	}
+	return scripts, styles, nil
+}
+
+// assetURL turns a manifest path into a root-relative URL, refusing anything
+// that is not a clean relative path (a leading slash, a backslash, a ".."
+// segment or an empty name) so it cannot escape the site root.
+func assetURL(value string) (string, error) {
+	if value == "" || strings.HasPrefix(value, "/") || strings.Contains(value, "\\") || !fs.ValidPath(value) {
+		return "", fmt.Errorf("web: Vite manifest names an invalid asset path %q", value)
+	}
+	for _, segment := range strings.Split(value, "/") {
+		if segment == ".." || segment == "." {
+			return "", fmt.Errorf("web: Vite manifest names an invalid asset path %q", value)
+		}
+	}
+	return "/" + value, nil
+}
+
+// Version returns a stable Inertia asset version derived from the client build
+// manifest: the same build always yields the same version, and any change to a
+// hashed asset URL yields a new one. No timestamp is involved, so two builds of
+// the same sources agree and an unchanged deploy does not force every client to
+// reload.
+func Version() (string, error) {
+	return versionFrom(dist)
+}
+
+func versionFrom(assets fs.FS) (string, error) {
+	scripts, styles, err := entryAssets(assets, ManifestEntry)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.New()
+	for _, url := range append(append([]string{}, scripts...), styles...) {
+		sum.Write([]byte(url))
+		sum.Write([]byte{'\n'})
+	}
+	return hex.EncodeToString(sum.Sum(nil))[:16], nil
+}

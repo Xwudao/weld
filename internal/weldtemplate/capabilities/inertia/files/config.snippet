@@ -1,0 +1,9 @@
+# weld:inertia:installed __version__
+# Start Bun separately from the same directory as the Go application.
+# Each project on this host needs its own SSR port. Keep it private.
+inertia:
+  ssr:
+    enabled: false
+    host: "127.0.0.1"
+    port: 13714
+    timeout: 2s

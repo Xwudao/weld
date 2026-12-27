@@ -1,0 +1,20 @@
+import { Head } from '@inertiajs/react'
+
+import DefaultLayout from '../layouts/DefaultLayout'
+
+interface Props {
+  status: number
+  message?: string
+}
+
+export default function Error({ status, message }: Props) {
+  return (
+    <DefaultLayout>
+      <Head title="Error" />
+      <main className="page">
+        <h1>{status}</h1>
+        <p>{message ?? 'The page could not be rendered.'}</p>
+      </main>
+    </DefaultLayout>
+  )
+}

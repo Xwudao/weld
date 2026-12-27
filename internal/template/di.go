@@ -23,6 +23,22 @@ type DITemplateVars struct {
 	// Modules lists the installed business modules, in install order, so a
 	// capability's graph can bind and route them without a runtime registry.
 	Modules []DIModule
+	// Pages lists the installed Inertia page groups, in install order. Alias is
+	// the import name the graph uses, chosen to avoid a package collision with a
+	// business module of the same name.
+	Pages []DIPage
+}
+
+// DIPage is one installed page group's dependency-graph contribution.
+type DIPage struct {
+	// Name is the page package name under internal/pages/<name>.
+	Name string
+	// Title is Name with its first letter upper-cased; it is also the React
+	// component directory under web/src/pages/<Title>.
+	Title string
+	// Alias is the unique-ish import alias the generated graph uses
+	// (<name>page by default, suffixed when a business module already claims it).
+	Alias string
 }
 
 // RenderDIGraph renders a capability's DI graph source for the installed

@@ -1,0 +1,234 @@
+package inertiaapp
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"__module__/internal/config"
+)
+
+func TestViteIsExplicitAndJSONIsPrivate(t *testing.T) {
+	t.Setenv("WELD_VITE_ORIGIN", "")
+	t.Setenv("INERTIA_SSR_URL", "")
+	t.Setenv("INERTIA_DEV_ORIGIN", "")
+	t.Setenv("INERTIA_VERSION", "test")
+	app := New(&config.Config{Environment: config.EnvironmentLocal}, nil, nil)
+	if app.manager.IsSsrEnabled() {
+		t.Fatal("local binary contacted Vite without weld dev")
+	}
+	w := httptest.NewRecorder()
+	app.Render(w, inertiaRequest("GET", "/", ""), "Home/Index", nil)
+	if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("Inertia JSON status/cache = %d/%q", w.Code, w.Header().Get("Cache-Control"))
+	}
+	t.Setenv("WELD_VITE_ORIGIN", "http://localhost:5199")
+	app = New(&config.Config{Environment: config.EnvironmentProduction}, nil, nil)
+	w = httptest.NewRecorder()
+	app.Render(w, httptest.NewRequest("GET", "/", nil), "Home/Index", nil, WithoutSSR())
+	if !strings.Contains(w.Body.String(), "http://localhost:5199/@vite/client") {
+		t.Fatal("explicit Vite origin ignored")
+	}
+}
+
+// testAssets stands in for a built frontend: the tests must pass before the
+// project has ever been built.
+func testAssets() ([]string, []string, error) {
+	return []string{"/assets/app.js"}, []string{"/assets/app.css"}, nil
+}
+
+// testApp builds an App for a test. Options not set by the caller default to a
+// fixed version "test" and the stub assets, so an X-Inertia request has a stable
+// version to send back.
+func testApp(options Options) *App {
+	if options.Version == "" {
+		options.Version = "test"
+	}
+	if options.Assets == nil {
+		options.Assets = testAssets
+	}
+	return NewApp(options)
+}
+
+// inertiaRequest builds a request carrying the Inertia visit headers, with the
+// given version (empty sends the current "test" version).
+func inertiaRequest(method, target, version string) *http.Request {
+	request := httptest.NewRequest(method, target, nil)
+	request.Header.Set("X-Inertia", "true")
+	if version == "" {
+		version = "test"
+	}
+	request.Header.Set("X-Inertia-Version", version)
+	return request
+}
+
+// decodePage decodes an Inertia JSON page object.
+func decodePage(t *testing.T, body []byte) struct {
+	Component string         `json:"component"`
+	Props     map[string]any `json:"props"`
+	Version   string         `json:"version"`
+	URL       string         `json:"url"`
+} {
+	t.Helper()
+	var page struct {
+		Component string         `json:"component"`
+		Props     map[string]any `json:"props"`
+		Version   string         `json:"version"`
+		URL       string         `json:"url"`
+	}
+	if err := json.Unmarshal(body, &page); err != nil {
+		t.Fatalf("decode page object: %v (body=%s)", err, body)
+	}
+	return page
+}
+
+func TestSharedPropsMergePerRequest(t *testing.T) {
+	app := testApp(Options{Shared: func(r *http.Request) Props {
+		return Props{
+			"appName": "demo",
+			"title":   "shared",
+			"user":    r.Header.Get("X-Test-User"),
+		}
+	}})
+
+	render := func(user string) map[string]any {
+		request := inertiaRequest(http.MethodGet, "/articles", "")
+		request.Header.Set("X-Test-User", user)
+		recorder := httptest.NewRecorder()
+		app.Render(recorder, request, "Articles/Index", Props{"title": "page", "count": 2})
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", recorder.Code)
+		}
+		return decodePage(t, recorder.Body.Bytes()).Props
+	}
+
+	first := render("alice")
+	if first["title"] != "page" {
+		t.Fatalf("page prop title = %v, want it to win over the shared prop", first["title"])
+	}
+	if first["appName"] != "demo" {
+		t.Fatalf("shared prop appName = %v, want demo", first["appName"])
+	}
+	if first["user"] != "alice" {
+		t.Fatalf("shared prop user = %v, want alice", first["user"])
+	}
+	second := render("bob")
+	if second["user"] != "bob" {
+		t.Fatalf("second request user = %v, want bob (shared props leaked between requests)", second["user"])
+	}
+}
+
+func TestVersionMismatchAnswers409WithLocation(t *testing.T) {
+	var ssrCalls atomic.Int32
+	ssr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ssrCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"head":[],"body":"<div>ssr</div>"}`)
+	}))
+	defer ssr.Close()
+
+	app := testApp(Options{SSRURL: ssr.URL})
+	request := inertiaRequest(http.MethodGet, "/articles", "stale")
+	recorder := httptest.NewRecorder()
+	app.Render(recorder, request, "Articles/Index", nil)
+	if recorder.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409", recorder.Code)
+	}
+	if recorder.Header().Get("X-Inertia-Location") == "" {
+		t.Fatal("409 response has no X-Inertia-Location header")
+	}
+	if ssrCalls.Load() != 0 {
+		t.Fatal("a version mismatch reached the SSR endpoint")
+	}
+}
+
+func TestInertiaVisitDoesNotContactSSR(t *testing.T) {
+	var ssrCalls atomic.Int32
+	ssr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ssrCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"head":[],"body":"<div>ssr</div>"}`)
+	}))
+	defer ssr.Close()
+
+	app := testApp(Options{SSRURL: ssr.URL})
+	recorder := httptest.NewRecorder()
+	app.Render(recorder, inertiaRequest(http.MethodGet, "/articles", ""), "Articles/Index", Props{"title": "Articles"})
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", recorder.Code)
+	}
+	if got := recorder.Header().Get("Content-Type"); got != "application/json" {
+		t.Fatalf("Content-Type = %q, want application/json", got)
+	}
+	if page := decodePage(t, recorder.Body.Bytes()); page.Component != "Articles/Index" {
+		t.Fatalf("component = %q, want Articles/Index", page.Component)
+	}
+	if ssrCalls.Load() != 0 {
+		t.Fatal("an X-Inertia visit contacted the SSR endpoint")
+	}
+}
+
+func TestWithoutSSRDoesNotContactSSR(t *testing.T) {
+	var ssrCalls atomic.Int32
+	ssr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ssrCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"head":[],"body":"<div>ssr</div>"}`)
+	}))
+	defer ssr.Close()
+
+	app := testApp(Options{SSRURL: ssr.URL})
+	request := httptest.NewRequest(http.MethodGet, "/admin", nil)
+	request.Header.Set("Accept", "text/html")
+	recorder := httptest.NewRecorder()
+	app.Render(recorder, request, "Admin/Dashboard", nil, WithoutSSR())
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", recorder.Code)
+	}
+	if ssrCalls.Load() != 0 {
+		t.Fatal("WithoutSSR reached the SSR endpoint")
+	}
+	if body := recorder.Body.String(); !strings.Contains(body, "data-page=") {
+		t.Fatalf("WithoutSSR response has no data-page document:\n%s", body)
+	}
+}
+
+func TestConcurrentRendersKeepRequestsIsolated(t *testing.T) {
+	app := testApp(Options{Shared: func(r *http.Request) Props {
+		return Props{"user": r.Header.Get("X-Test-User")}
+	}})
+	var wg sync.WaitGroup
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			user := "user-" + strconv.Itoa(id)
+			request := inertiaRequest(http.MethodGet, "/", "")
+			request.Header.Set("X-Test-User", user)
+			recorder := httptest.NewRecorder()
+			app.Render(recorder, request, "Home/Index", Props{"title": user})
+			if recorder.Code != http.StatusOK {
+				t.Errorf("%s: status = %d", user, recorder.Code)
+				return
+			}
+			var page struct {
+				Component string         `json:"component"`
+				Props     map[string]any `json:"props"`
+			}
+			if err := json.Unmarshal(recorder.Body.Bytes(), &page); err != nil {
+				t.Errorf("%s: decode: %v", user, err)
+				return
+			}
+			if page.Props["user"] != user || page.Props["title"] != user {
+				t.Errorf("%s: props = %v, want its own request values", user, page.Props)
+			}
+		}(i)
+	}
+	wg.Wait()
+}

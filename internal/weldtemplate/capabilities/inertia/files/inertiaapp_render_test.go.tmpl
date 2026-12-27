@@ -1,0 +1,545 @@
+package inertiaapp
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"__module__/internal/httpx"
+	"__module__/internal/logging"
+	"__module__/internal/web"
+)
+
+// ssrServer starts an SSR endpoint for a test and closes it afterwards.
+func ssrServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	return server
+}
+
+// ssrResponse writes a valid Inertia SSR response.
+func ssrResponse(w http.ResponseWriter, head, body string) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"head": []string{head}, "body": body})
+}
+
+func TestRenderClientSideWithoutSSRConfigured(t *testing.T) {
+	app := testApp(Options{})
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.Header.Set("Accept", "text/html")
+	recorder := httptest.NewRecorder()
+	app.Render(recorder, request, "Home/Index", Props{"title": "Home"})
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", recorder.Code)
+	}
+	body := recorder.Body.String()
+	_, script, ok := strings.Cut(body, `<script data-page="app" type="application/json">`)
+	raw, _, closed := strings.Cut(script, "</script>")
+	if !ok || !closed || !json.Valid([]byte(raw)) {
+		t.Fatalf("missing Inertia v3 page JSON: %s", body)
+	}
+	for _, want := range []string{`data-page=`, "/assets/app.js", "/assets/app.css", "<title>"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body does not contain %q:\n%s", want, body)
+		}
+	}
+	if got := recorder.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", got)
+	}
+	if got := recorder.Header().Get("Vary"); !strings.Contains(got, "X-Inertia") {
+		t.Fatalf("Vary = %q, want X-Inertia", got)
+	}
+}
+
+func TestRenderUsesSSRResponse(t *testing.T) {
+	ssr := ssrServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			t.Errorf("SSR method = %s, want POST", r.Method)
+		}
+		if got := r.Header.Get("Content-Type"); got != "application/json" {
+			t.Errorf("SSR Content-Type = %q, want application/json", got)
+		}
+		payload, _ := io.ReadAll(r.Body)
+		if !strings.Contains(string(payload), `"component":"Home/Index"`) {
+			t.Errorf("SSR page object = %s, want component Home/Index", payload)
+		}
+		ssrResponse(w, "<title>SSR title</title>", `<div id="app"><h1>rendered on the server</h1></div>`)
+	})
+	app := testApp(Options{SSRURL: ssr.URL})
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.Header.Set("Accept", "text/html")
+	recorder := httptest.NewRecorder()
+	app.Render(recorder, request, "Home/Index", Props{"title": "Home"})
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", recorder.Code)
+	}
+	body := recorder.Body.String()
+	if !strings.Contains(body, "rendered on the server") {
+		t.Fatalf("body is not the server-rendered document:\n%s", body)
+	}
+	if !strings.Contains(body, "<title>SSR title</title>") {
+		t.Fatalf("body is missing the SSR head:\n%s", body)
+	}
+	if strings.Contains(body, "data-page=") {
+		t.Fatalf("SSR document also carries a data-page bootstrap:\n%s", body)
+	}
+}
+
+func TestRenderFallsBackWhenSSRIsUnreachable(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	address := listener.Addr().String()
+	_ = listener.Close()
+
+	app := testApp(Options{SSRURL: "http://" + address + "/render", SSRTimeout: 500 * time.Millisecond})
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.Header.Set("Accept", "text/html")
+	recorder := httptest.NewRecorder()
+	app.Render(recorder, request, "Home/Index", nil)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (SSR unreachable must degrade to CSR)", recorder.Code)
+	}
+	if body := recorder.Body.String(); !strings.Contains(body, "data-page=") {
+		t.Fatalf("fallback body is not a data-page document:\n%s", body)
+	}
+}
+
+func TestSSRRedirectsNeverForwardProps(t *testing.T) {
+	target := ssrServer(t, func(http.ResponseWriter, *http.Request) {
+		t.Error("followed SSR redirect")
+	})
+	for _, status := range []int{301, 302, 303, 307, 308, 400, 404, 500, 503} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			var logs bytes.Buffer
+			ssr := ssrServer(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Location", target.URL)
+				w.WriteHeader(status)
+				ssrResponse(w, "", "unexpected")
+			})
+			app := testApp(Options{SSRURL: ssr.URL + "/render?key=sentinel", Logger: logging.New(&logs, logging.TextFormat, nil)})
+			w := httptest.NewRecorder()
+			app.Render(w, httptest.NewRequest("GET", "/", nil), "Home/Index", nil)
+			if w.Code != 200 || !strings.Contains(w.Body.String(), "data-page=") {
+				t.Fatal("expected CSR fallback")
+			}
+			if strings.Contains(logs.String(), "sentinel") {
+				t.Fatal("SSR endpoint leaked in log")
+			}
+		})
+	}
+}
+
+func TestSSRDoesNotRetryAssetErrors(t *testing.T) {
+	ssr := ssrServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		ssrResponse(w, "", "rendered")
+	})
+	calls := 0
+	app := testApp(Options{SSRURL: ssr.URL, Assets: func() ([]string, []string, error) {
+		calls++
+		return nil, nil, web.ErrAssetsUnavailable
+	}})
+	w := httptest.NewRecorder()
+	app.Render(w, httptest.NewRequest("GET", "/", nil), "Home/Index", nil)
+	if calls != 1 || w.Code != 500 {
+		t.Fatalf("asset calls = %d, status = %d", calls, w.Code)
+	}
+}
+
+func TestRenderFallsBackWhenSSRFails(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		handler http.HandlerFunc
+	}{
+		{
+			name: "non-2xx",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "ssr exploded", http.StatusInternalServerError)
+			},
+		},
+		{
+			name: "invalid-json",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, "not json")
+			},
+		},
+		{
+			name: "invalid-structure",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"head":123,"body":false}`)
+			},
+		},
+		{
+			name: "blank-body",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				ssrResponse(w, "", "  ")
+			},
+		},
+		{
+			name: "empty-body",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, "{}")
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ssr := ssrServer(t, tc.handler)
+			app := testApp(Options{SSRURL: ssr.URL})
+			request := httptest.NewRequest(http.MethodGet, "/", nil)
+			request.Header.Set("Accept", "text/html")
+			recorder := httptest.NewRecorder()
+			app.Render(recorder, request, "Home/Index", nil)
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200 (CSR fallback)", recorder.Code)
+			}
+			if body := recorder.Body.String(); !strings.Contains(body, "data-page=") {
+				t.Fatalf("fallback body is not a data-page document:\n%s", body)
+			}
+		})
+	}
+}
+
+func TestRenderFallsBackOnSSRTimeout(t *testing.T) {
+	block := make(chan struct{})
+	ssr := ssrServer(t, func(w http.ResponseWriter, r *http.Request) {
+		// Drain the body first: the server only watches the connection for a
+		// client disconnect (which cancels r.Context) once the body is consumed.
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-block:
+		case <-r.Context().Done():
+		}
+	})
+	// Registered after ssrServer so it runs before server.Close in cleanup's
+	// LIFO order and releases the handler a timed-out client left waiting.
+	t.Cleanup(func() { close(block) })
+	app := testApp(Options{SSRURL: ssr.URL, SSRTimeout: 30 * time.Millisecond})
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.Header.Set("Accept", "text/html")
+	recorder := httptest.NewRecorder()
+	start := time.Now()
+	app.Render(recorder, request, "Home/Index", nil)
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("render waited %s for a timed-out SSR endpoint", elapsed)
+	}
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", recorder.Code)
+	}
+	if body := recorder.Body.String(); !strings.Contains(body, "data-page=") {
+		t.Fatalf("fallback body is not a data-page document:\n%s", body)
+	}
+}
+
+func TestSSRFallbackPreservesStatusAndWritesTheDocumentOnce(t *testing.T) {
+	ssr := ssrServer(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "ssr failed after writing", http.StatusBadGateway)
+	})
+	app := testApp(Options{SSRURL: ssr.URL})
+	request := httptest.NewRequest(http.MethodGet, "/missing/page", nil)
+	request.Header.Set("Accept", "text/html")
+	recorder := httptest.NewRecorder()
+	app.NotFound(recorder, request)
+	if recorder.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", recorder.Code)
+	}
+	body := recorder.Body.String()
+	if count := strings.Count(body, `<div id="app"`); count != 1 {
+		t.Fatalf("body has %d bootstrap containers, want exactly 1 (a failed SSR render leaked a partial document):\n%s", count, body)
+	}
+	if len(recorder.Header().Values("Content-Type")) != 1 {
+		t.Fatalf("Content-Type was written %d times, want once", len(recorder.Header().Values("Content-Type")))
+	}
+}
+
+func TestNotFoundPageCarriesRealStatus(t *testing.T) {
+	app := testApp(Options{})
+	// An X-Inertia visit receives the page object with the 404 status.
+	recorder := httptest.NewRecorder()
+	app.NotFound(recorder, inertiaRequest(http.MethodGet, "/missing/page", ""))
+	if recorder.Code != http.StatusNotFound {
+		t.Fatalf("X-Inertia status = %d, want 404", recorder.Code)
+	}
+	page := decodePage(t, recorder.Body.Bytes())
+	if page.Component != "NotFound" {
+		t.Fatalf("component = %q, want NotFound", page.Component)
+	}
+	if page.Props["status"] != float64(http.StatusNotFound) {
+		t.Fatalf("status prop = %v, want 404", page.Props["status"])
+	}
+
+	// A browser navigation receives the document with the 404 status.
+	request := httptest.NewRequest(http.MethodGet, "/missing/page", nil)
+	request.Header.Set("Accept", "text/html")
+	doc := httptest.NewRecorder()
+	app.NotFound(doc, request)
+	if doc.Code != http.StatusNotFound {
+		t.Fatalf("document status = %d, want 404", doc.Code)
+	}
+	if !strings.Contains(doc.Body.String(), "data-page=") {
+		t.Fatalf("404 body is not the Inertia document:\n%s", doc.Body.String())
+	}
+}
+
+func TestNotFoundKeepsPlain404ForResourcesAndNonGET(t *testing.T) {
+	app := testApp(Options{})
+	for _, tc := range []struct {
+		method string
+		target string
+		accept string
+	}{
+		{method: http.MethodGet, target: "/assets/missing.js", accept: "text/html"},
+		{method: http.MethodGet, target: "/favicon.ico", accept: "text/html"},
+		{method: http.MethodPost, target: "/missing/page", accept: "text/html"},
+		{method: http.MethodGet, target: "/missing/page", accept: "application/json"},
+	} {
+		request := httptest.NewRequest(tc.method, tc.target, nil)
+		if tc.accept != "" {
+			request.Header.Set("Accept", tc.accept)
+		}
+		recorder := httptest.NewRecorder()
+		app.NotFound(recorder, request)
+		if recorder.Code != http.StatusNotFound {
+			t.Errorf("%s %s: status = %d, want 404", tc.method, tc.target, recorder.Code)
+		}
+		if strings.Contains(recorder.Body.String(), "data-page=") {
+			t.Errorf("%s %s: answered with an Inertia document", tc.method, tc.target)
+		}
+	}
+}
+
+func TestPageJSONEscaping(t *testing.T) {
+	app := testApp(Options{})
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.Header.Set("Accept", "text/html")
+	recorder := httptest.NewRecorder()
+	app.Render(recorder, request, "Home/Index", Props{"title": `</script><script>alert(1)</script>`})
+	body := recorder.Body.String()
+	if strings.Contains(body, `<script>alert(1)</script>`) {
+		t.Fatalf("props were interpolated into the document unescaped:\n%s", body)
+	}
+	if !strings.Contains(body, "data-page=") {
+		t.Fatalf("document has no bootstrap container:\n%s", body)
+	}
+}
+
+func TestErrorMapsHTTPErrorsWithoutLeaking(t *testing.T) {
+	var logs bytes.Buffer
+	logger := logging.New(&logs, logging.TextFormat, &logging.Options{NoColor: true})
+	app := testApp(Options{Logger: logger})
+
+	// 404 -> NotFound page.
+	recorder := httptest.NewRecorder()
+	app.Error(recorder, inertiaRequest(http.MethodGet, "/articles/1", ""), httpx.NotFound("missing"))
+	if recorder.Code != http.StatusNotFound {
+		t.Fatalf("404 status = %d, want 404", recorder.Code)
+	}
+	if page := decodePage(t, recorder.Body.Bytes()); page.Component != "NotFound" {
+		t.Fatalf("404 component = %q, want NotFound", page.Component)
+	}
+
+	// A client-safe HTTPError -> Error page with its message.
+	recorder = httptest.NewRecorder()
+	app.Error(recorder, inertiaRequest(http.MethodGet, "/articles/1", ""), httpx.Forbidden("not allowed"))
+	if recorder.Code != http.StatusForbidden {
+		t.Fatalf("403 status = %d, want 403", recorder.Code)
+	}
+	page := decodePage(t, recorder.Body.Bytes())
+	if page.Component != "Error" || page.Props["message"] != "not allowed" {
+		t.Fatalf("403 page = %+v", page)
+	}
+
+	// An unexpected error is logged and never reaches the browser.
+	recorder = httptest.NewRecorder()
+	app.Error(recorder, inertiaRequest(http.MethodGet, "/articles/1", ""), errors.New("postgres://user:secret@db/app"))
+	if recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("500 status = %d, want 500", recorder.Code)
+	}
+	body := recorder.Body.String()
+	if strings.Contains(body, "secret") || strings.Contains(body, "postgres://") {
+		t.Fatalf("internal error details leaked to the page object:\n%s", body)
+	}
+	if strings.Contains(logs.String(), "secret") {
+		t.Fatal("sensitive error logged")
+	}
+	if !strings.Contains(logs.String(), "inertia page failed") {
+		t.Fatalf("the unexpected error was not logged: %s", logs.String())
+	}
+}
+
+func TestRenderMissingAssetsIsDiagnostic(t *testing.T) {
+	app := testApp(Options{Assets: func() ([]string, []string, error) {
+		return nil, nil, fmt.Errorf("%w: read Vite manifest: file does not exist", web.ErrAssetsUnavailable)
+	}})
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.Header.Set("Accept", "text/html")
+	recorder := httptest.NewRecorder()
+	app.Render(recorder, request, "Home/Index", nil)
+	if recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", recorder.Code)
+	}
+	if body := recorder.Body.String(); !strings.Contains(body, "frontend assets are missing") {
+		t.Fatalf("body = %q, want an actionable missing-assets hint", body)
+	}
+}
+
+func TestRenderAssetFailureHidesInternals(t *testing.T) {
+	app := testApp(Options{Assets: func() ([]string, []string, error) {
+		return nil, nil, errors.New("manifest parse failure at /secret/path")
+	}})
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.Header.Set("Accept", "text/html")
+	recorder := httptest.NewRecorder()
+	app.Render(recorder, request, "Home/Index", nil)
+	if recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", recorder.Code)
+	}
+	body := recorder.Body.String()
+	if strings.Contains(body, "secret") || strings.Contains(body, "manifest parse") {
+		t.Fatalf("render failure detail leaked to client: %q", body)
+	}
+}
+
+func TestRenderRespectsRequestCancellation(t *testing.T) {
+	app := testApp(Options{})
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.Header.Set("Accept", "text/html")
+	ctx, cancel := context.WithCancel(request.Context())
+	cancel()
+	request = request.WithContext(ctx)
+	recorder := httptest.NewRecorder()
+	app.Render(recorder, request, "Home/Index", nil)
+	// A cancelled request may legitimately produce no body; it must not panic.
+	if recorder.Body.Len() > 0 && !strings.Contains(recorder.Body.String(), "data-page=") {
+		t.Fatalf("cancelled request produced an unexpected body: %q", recorder.Body.String())
+	}
+}
+
+// TestPartialReloadFiltersPropsAndEvaluatesOptionalPropsLazily proves the
+// adapter's Inertia v3 partial-reload protocol works through App.Render: a
+// request naming only one prop receives only that prop (plus errors) and only
+// lazy optional props are evaluated when requested.
+func TestPartialReloadFiltersPropsAndEvaluatesOptionalPropsLazily(t *testing.T) {
+	app := testApp(Options{})
+	optionalCalls := 0
+	request := inertiaRequest(http.MethodGet, "/articles", "")
+	request = app.WithOptionalProp(request, "stats", func() any {
+		optionalCalls++
+		return map[string]any{"views": 3}
+	})
+	request.Header.Set("X-Inertia-Partial-Component", "Articles/Index")
+	request.Header.Set("X-Inertia-Partial-Data", "comments,stats")
+	recorder := httptest.NewRecorder()
+	app.Render(recorder, request, "Articles/Index", Props{
+		"title":    "Articles",
+		"comments": []string{"first"},
+		"summary":  "unused",
+	})
+	page := decodePage(t, recorder.Body.Bytes())
+	if _, ok := page.Props["comments"]; !ok {
+		t.Fatalf("requested prop comments is missing: %v", page.Props)
+	}
+	if _, ok := page.Props["stats"]; !ok || optionalCalls != 1 {
+		t.Fatalf("optional prop stats not evaluated once: props=%v calls=%d", page.Props, optionalCalls)
+	}
+	if _, ok := page.Props["title"]; ok {
+		t.Fatalf("partial reload leaked unrequested title: %v", page.Props)
+	}
+	if _, ok := page.Props["summary"]; ok {
+		t.Fatalf("partial reload leaked unrequested summary: %v", page.Props)
+	}
+
+	// A partial reload that asks for another prop leaves the optional one alone.
+	optionalCalls = 0
+	request = inertiaRequest(http.MethodGet, "/articles", "")
+	request = app.WithOptionalProp(request, "stats", func() any {
+		optionalCalls++
+		return map[string]any{"views": 3}
+	})
+	request.Header.Set("X-Inertia-Partial-Component", "Articles/Index")
+	request.Header.Set("X-Inertia-Partial-Data", "comments")
+	recorder = httptest.NewRecorder()
+	app.Render(recorder, request, "Articles/Index", Props{"title": "Articles", "comments": []string{"first"}})
+	page = decodePage(t, recorder.Body.Bytes())
+	if _, ok := page.Props["stats"]; ok || optionalCalls != 0 {
+		t.Fatalf("optional prop evaluated for an unrelated partial reload: props=%v calls=%d", page.Props, optionalCalls)
+	}
+}
+
+// TestDeferredPropIsLoadedOnDeferredPartialReload proves Inertia v3 Deferred
+// Props through App.WithDeferredProp: the initial page lists the prop as
+// deferred without calling it, and a partial reload that names it receives it.
+func TestDeferredPropIsLoadedOnDeferredPartialReload(t *testing.T) {
+	app := testApp(Options{})
+	valueCalls := 0
+	withDeferred := func(version string) *http.Request {
+		request := inertiaRequest(http.MethodGet, "/articles", version)
+		return app.WithDeferredProp(request, "comments", func() any {
+			valueCalls++
+			return []string{"loaded later"}
+		}, "default")
+	}
+
+	// Initial visit: the prop is deferred and its loader is not called.
+	recorder := httptest.NewRecorder()
+	app.Render(recorder, withDeferred(""), "Articles/Index", Props{"title": "Articles"})
+	if valueCalls != 0 {
+		t.Fatalf("deferred prop loader ran on the initial page (%d calls)", valueCalls)
+	}
+	page := decodePage(t, recorder.Body.Bytes())
+	if _, ok := page.Props["comments"]; ok {
+		t.Fatalf("deferred prop present on initial page: %v", page.Props)
+	}
+	if !strings.Contains(recorder.Body.String(), `"deferredProps":{"default":["comments"]}`) {
+		t.Fatalf("page object lacks deferredProps: %s", recorder.Body.String())
+	}
+
+	// The client's deferred reload names the prop.
+	request := withDeferred("")
+	request.Header.Set("X-Inertia-Partial-Component", "Articles/Index")
+	request.Header.Set("X-Inertia-Partial-Data", "comments")
+	recorder = httptest.NewRecorder()
+	app.Render(recorder, request, "Articles/Index", Props{"title": "Articles"})
+	if valueCalls != 1 {
+		t.Fatalf("deferred prop loader calls = %d, want 1", valueCalls)
+	}
+	page = decodePage(t, recorder.Body.Bytes())
+	values, ok := page.Props["comments"].([]any)
+	if !ok || len(values) != 1 || values[0] != "loaded later" {
+		t.Fatalf("deferred prop comments = %v", page.Props["comments"])
+	}
+	if _, ok := page.Props["title"]; ok {
+		t.Fatalf("partial reload leaked title: %v", page.Props)
+	}
+}
+
+// TestLocationAnswersInertiaVisitsAndRedirectsBrowsers proves App.Location
+// follows the Inertia protocol: 409 with X-Inertia-Location for an X-Inertia
+// request and 302 for a plain browser request.
+func TestLocationAnswersInertiaVisitsAndRedirectsBrowsers(t *testing.T) {
+	app := testApp(Options{})
+	recorder := httptest.NewRecorder()
+	app.Location(recorder, inertiaRequest(http.MethodPost, "/articles", ""), "/articles/2")
+	if recorder.Code != http.StatusConflict || recorder.Header().Get("X-Inertia-Location") != "/articles/2" {
+		t.Fatalf("Inertia location = %d, X-Inertia-Location=%q", recorder.Code, recorder.Header().Get("X-Inertia-Location"))
+	}
+	recorder = httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/articles", nil)
+	app.Location(recorder, request, "/articles/2")
+	if recorder.Code != http.StatusFound || recorder.Header().Get("Location") != "/articles/2" {
+		t.Fatalf("browser redirect = %d, Location=%q", recorder.Code, recorder.Header().Get("Location"))
+	}
+}

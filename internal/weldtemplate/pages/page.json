@@ -1,0 +1,8 @@
+{
+  "version": "0.1.1",
+  "files": [
+    { "path": "internal/pages/__modname__/page.go", "source": "files/page.go.tmpl" },
+    { "path": "internal/pages/__modname__/page_test.go", "source": "files/page_test.go.tmpl" },
+    { "path": "web/src/pages/__ModName__/Index.tsx", "source": "files/Index.tsx.tmpl" }
+  ]
+}

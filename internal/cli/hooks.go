@@ -26,7 +26,7 @@ var hooksExecute = hook.Run
 // ...) into the hook environment on top of the base WELD_* variables.
 //
 // dryRun plans the hooks without running them. It is true only for the commands
-// that already honour --dry-run, so a command that ignores the flag (build, dev,
+// that already honour --dry-run, so a command that ignores the flag (dev,
 // seed) still runs its hooks rather than silently skipping them.
 func runHooks(cmd *cobra.Command, cfg *projectcfg.Config, event hook.Event, dryRun bool, extraEnv ...string) error {
 	if cfg == nil || hooksDisabled(cmd) {

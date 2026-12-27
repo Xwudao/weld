@@ -82,7 +82,7 @@ func runDeploy(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("%w (run: %s config example)", err, progName)
 	}
 
-	name, webInstalled := projectIdentity(dir)
+	name, frontend := projectIdentity(dir)
 
 	// Hooks run before any build or upload, so a pre hook can produce the
 	// artifact the deploy uploads (for example a frontend build).
@@ -109,7 +109,7 @@ func runDeploy(cmd *cobra.Command, args []string) error {
 			return err
 		}
 	default:
-		local, err = buildForDeploy(dir, name, webInstalled, cfg, deployCfg, stdout, stderr)
+		local, err = buildForDeploy(dir, name, frontend, cfg, deployCfg, stdout, stderr)
 		if err != nil {
 			return err
 		}
@@ -143,18 +143,24 @@ func runDeploy(cmd *cobra.Command, args []string) error {
 		fmt.Fprintf(stdout, "uploaded %s to %s:%s\n", result.Artifact, deployCfg.Host, result.RemotePath)
 	}
 	fmt.Fprintf(stdout, "ran %s on %s\n", deployCfg.RemoteScript, deployCfg.Host)
+	if frontend == project.FrontendInertia {
+		// A deploy publishes one artifact (the binary). The SSR bundle is a second
+		// artifact with its own runtime, so say so instead of implying it shipped.
+		fmt.Fprintf(stdout, "note: the Inertia SSR bundle (%s/ssr/app.js) is not part of the uploaded binary; deploy it separately (see docs/inertia.md) and configure inertia.ssr in config.yml or INERTIA_SSR_URL to enable SSR\n", cfg.Output())
+	}
 	return nil
 }
 
 // buildForDeploy builds only the deploy target and returns the artifact path,
 // joined with the project directory. It honors weld.yml's web flag, so a web
 // project still builds its frontend first.
-func buildForDeploy(dir, name string, webInstalled bool, cfg *projectcfg.Config, deployCfg projectcfg.DeployConfig, stdout, stderr io.Writer) (string, error) {
+func buildForDeploy(dir, name string, frontend project.FrontendKind, cfg *projectcfg.Config, deployCfg projectcfg.DeployConfig, stdout, stderr io.Writer) (string, error) {
 	result, err := build.Run(build.Request{
 		Dir:          dir,
 		Name:         name,
 		Config:       deployBuildConfig(cfg, deployCfg),
-		WebInstalled: webInstalled,
+		WebInstalled: frontend != project.FrontendNone,
+		Inertia:      frontend == project.FrontendInertia,
 		Stdout:       stdout,
 		Stderr:       stderr,
 	})
@@ -169,6 +175,9 @@ func buildForDeploy(dir, name string, webInstalled bool, cfg *projectcfg.Config,
 	}
 	for _, binary := range result.Binaries {
 		fmt.Fprintf(stdout, "built %s\n", binary)
+	}
+	if result.SSRBundle != "" {
+		fmt.Fprintf(stdout, "Built Inertia SSR bundle: %s\n", result.SSRBundle)
 	}
 	return filepath.Join(dir, result.Binaries[0]), nil
 }
@@ -203,18 +212,18 @@ func existingArtifact(dir, name string, deployCfg projectcfg.DeployConfig) (stri
 }
 
 // projectIdentity returns the project name (the manifest name, or the directory
-// name) and whether the web capability is installed.
-func projectIdentity(dir string) (string, bool) {
+// name) and which frontend architecture is installed.
+func projectIdentity(dir string) (string, project.FrontendKind) {
 	name := ""
-	webInstalled := false
+	frontend := project.FrontendNone
 	if manifest, err := project.Load(dir); err == nil {
 		name = manifest.Name
-		webInstalled = manifest.HasCapability("web")
+		frontend = manifest.FrontendKind()
 	}
 	if name == "" {
 		if abs, err := filepath.Abs(dir); err == nil {
 			name = filepath.Base(abs)
 		}
 	}
-	return name, webInstalled
+	return name, frontend
 }

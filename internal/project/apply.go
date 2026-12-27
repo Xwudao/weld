@@ -70,7 +70,8 @@ func Apply(root string, operations []Operation) error {
 	return tx.Finish(tx.Write())
 }
 
-func writeAtomic(path string, content []byte) error {
+// WriteAtomic publishes a file without exposing partial contents to readers.
+func WriteAtomic(path string, content []byte) error {
 	return writeAtomicMode(path, content, 0o644)
 }
 
