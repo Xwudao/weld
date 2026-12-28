@@ -27,7 +27,7 @@ func newAddCommand() *cobra.Command {
 		RunE: runAdd,
 	}
 	cmd.Flags().Bool("with-dependencies", false, "install missing required capabilities instead of failing")
-	cmd.AddCommand(newAddModuleCommand(), newAddPageCommand(), newAddCrudSubcommand(), newAddCommandSubcommand(), newAddSeederSubcommand(), newAddMiddlewareSubcommand(), newAddListenerSubcommand(), newAddJobSubcommand(), newAddEnumCommand())
+	cmd.AddCommand(newAddListCommand(), newAddModuleCommand(), newAddPageCommand(), newAddCrudSubcommand(), newAddCommandSubcommand(), newAddSeederSubcommand(), newAddMiddlewareSubcommand(), newAddListenerSubcommand(), newAddJobSubcommand(), newAddEnumCommand())
 	return cmd
 }
 
@@ -36,17 +36,12 @@ func newAddCommand() *cobra.Command {
 func addHelp() string {
 	var b strings.Builder
 	b.WriteString("Add one or more capabilities to an existing project.\n\nAvailable capabilities:\n")
-	catalog := template.Load()
-	names, err := catalog.Names()
+	capabilities, err := addCapabilities()
 	if err != nil {
 		return b.String() + "  (catalog unavailable)\n"
 	}
-	for _, name := range names {
-		capability, err := catalog.Get(name)
-		if err != nil || capability.Kind != template.KindAdd {
-			continue
-		}
-		fmt.Fprintf(&b, "  %-9s %s\n", name, capability.Summary)
+	for _, capability := range capabilities {
+		fmt.Fprintf(&b, "  %-9s %s\n", capability.Name, capability.Summary)
 	}
 	b.WriteString("\nSeveral capabilities can be added in one command (`weld add loom http redis`);")
 	b.WriteString("\nthey share one plan, so a requirement they have in common is installed once,")

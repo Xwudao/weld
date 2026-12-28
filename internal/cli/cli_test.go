@@ -34,6 +34,38 @@ func TestVersionAndHelp(t *testing.T) {
 	}
 }
 
+func TestAddList(t *testing.T) {
+	catalog := template.Load()
+	names, err := catalog.Names()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want strings.Builder
+	for _, name := range names {
+		capability, err := catalog.Get(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if capability.Kind == template.KindAdd {
+			want.WriteString(name + "\n")
+		}
+	}
+
+	dir := t.TempDir()
+	for _, args := range [][]string{{"add", "list"}, {"add", "ls", "--dry-run"}} {
+		out, err := run(t, append(args, "--dir", dir)...)
+		if err != nil || out != want.String() {
+			t.Fatalf("%v: output %q, want %q, err %v", args, out, want.String(), err)
+		}
+	}
+	if _, err := run(t, "add", "list", "http", "--dir", dir); err == nil {
+		t.Fatal("add list accepted an extra argument")
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("expected empty directory, got %v, err %v", entries, err)
+	}
+}
+
 func TestAddHelpListsEmbeddedCapabilities(t *testing.T) {
 	out, err := run(t, "add", "--help")
 	if err != nil {

@@ -94,6 +94,7 @@ runtime. Template changes and the CLI are tested and released together.
 ```
 weld new <name> [--module path] [--with capability,...] [--dir dir] [--dry-run]
 weld add <capability> [capability...] [--dir dir] [--dry-run]
+weld add list                         # alias: weld add ls; all addable names, one per line, including installed ones
 weld add module <name> [--command] [--adopt] [--dir dir] [--dry-run]
 weld add page <name> [--crud | --adopt] [--with-dependencies] [--dir dir] [--dry-run]
 weld remove module <name> [--delete-source] [--dir dir] [--dry-run]
