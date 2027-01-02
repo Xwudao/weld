@@ -45,6 +45,17 @@ type pageReader struct {
 	httpx     string
 	constants map[string]string
 	groups    map[string]mount
+	// dir and module locate module-internal packages so a selector such as
+	// httpserver.PolicyOptional resolves to the const declared there.
+	dir    string
+	module string
+	// imports is the alias map of the file being read; it decides what a
+	// selector's package name means at that point.
+	imports fileImports
+	// packages caches the string constants of each imported package by import
+	// path, and loading breaks a cycle between two packages' constants.
+	packages map[string]map[string]string
+	loading  map[string]bool
 }
 
 func readPage(dir, rel, module string, overlay map[string][]byte, namedOnly bool) ([]Route, error) {
@@ -77,8 +88,15 @@ func readPage(dir, rel, module string, overlay map[string][]byte, namedOnly bool
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	r := pageReader{fset: token.NewFileSet(), constants: map[string]string{}, groups: map[string]mount{}}
+	r := pageReader{
+		fset: token.NewFileSet(), constants: map[string]string{}, groups: map[string]mount{},
+		dir: dir, module: module, imports: fileImports{},
+		packages: map[string]map[string]string{}, loading: map[string]bool{},
+	}
 	var register *ast.FuncDecl
+	// registerImports is the alias map of the file that declares Register; the
+	// body is read under it, whatever file the constants came from.
+	var registerImports fileImports
 	for _, name := range names {
 		path := rel + "/" + name
 		var src any
@@ -89,6 +107,7 @@ func readPage(dir, rel, module string, overlay map[string][]byte, namedOnly bool
 		if err != nil {
 			return nil, err
 		}
+		r.imports = importsOf(f)
 		for _, decl := range f.Decls {
 			if d, ok := decl.(*ast.GenDecl); ok {
 				r.constantsFrom(d)
@@ -109,14 +128,8 @@ func readPage(dir, rel, module string, overlay map[string][]byte, namedOnly bool
 				return nil, fmt.Errorf("multiple Page.Register methods")
 			}
 			register = fn
-			for _, imp := range f.Imports {
-				if p, _ := strconv.Unquote(imp.Path.Value); p == module+"/internal/httpx" {
-					r.httpx = "httpx"
-					if imp.Name != nil {
-						r.httpx = imp.Name.Name
-					}
-				}
-			}
+			registerImports = r.imports
+			r.httpx = r.imports.aliasOf(module + "/internal/httpx")
 		}
 	}
 	if register == nil || register.Body == nil || len(register.Type.Params.List) != 1 || len(register.Type.Params.List[0].Names) != 1 {
@@ -125,6 +138,7 @@ func readPage(dir, rel, module string, overlay map[string][]byte, namedOnly bool
 		}
 		return nil, fmt.Errorf("expected Page.Register(router *httpx.Router)")
 	}
+	r.imports = registerImports
 	// Existing unnamed pages may use arbitrary registration helpers. Their
 	// dynamic routes are reported by the listing, not needed for URL generation.
 	if namedOnly {
@@ -187,19 +201,65 @@ func readPage(dir, rel, module string, overlay map[string][]byte, namedOnly bool
 }
 
 func (r *pageReader) constantsFrom(d *ast.GenDecl) {
+	r.constsFrom(d, r.constants)
+}
+
+// constsFrom records the string constants of one decl into into, so the same
+// reading serves the page's own constants and those of an imported package.
+func (r *pageReader) constsFrom(d *ast.GenDecl, into map[string]string) {
 	if d.Tok != token.CONST {
 		return
 	}
 	for _, spec := range d.Specs {
-		v := spec.(*ast.ValueSpec)
+		v, ok := spec.(*ast.ValueSpec)
+		if !ok {
+			continue
+		}
 		for i, id := range v.Names {
 			if i < len(v.Values) {
 				if val, ok := r.str(v.Values[i]); ok {
-					r.constants[id.Name] = val
+					into[id.Name] = val
 				}
 			}
 		}
 	}
+}
+
+// fileImports maps the package names a file refers to onto their import paths,
+// honouring alias imports.
+type fileImports map[string]string
+
+func importsOf(f *ast.File) fileImports {
+	imports := fileImports{}
+	for _, imp := range f.Imports {
+		path, err := strconv.Unquote(imp.Path.Value)
+		if err != nil {
+			continue
+		}
+		name := path
+		if i := strings.LastIndex(name, "/"); i >= 0 {
+			name = name[i+1:]
+		}
+		if imp.Name != nil {
+			name = imp.Name.Name
+		}
+		if name == "" || name == "_" || name == "." {
+			continue
+		}
+		imports[name] = path
+	}
+	return imports
+}
+
+// aliasOf reports the name a file refers to importPath by, or "" when the file
+// does not import it.
+func (i fileImports) aliasOf(importPath string) string {
+	for name, path := range i {
+		if path == importPath {
+			return name
+		}
+	}
+	return ""
 }
 
 func (r *pageReader) str(expr ast.Expr) (string, bool) {
@@ -212,6 +272,23 @@ func (r *pageReader) str(expr ast.Expr) (string, bool) {
 	case *ast.Ident:
 		s, ok := r.constants[v.Name]
 		return s, ok
+	case *ast.SelectorExpr:
+		// A constant declared in another package of this module, reached
+		// through the import the file gave it.
+		alias, ok := v.X.(*ast.Ident)
+		if !ok {
+			return "", false
+		}
+		path, ok := r.imports[alias.Name]
+		if !ok {
+			return "", false
+		}
+		consts, ok := r.packageConsts(path)
+		if !ok {
+			return "", false
+		}
+		s, ok := consts[v.Sel.Name]
+		return s, ok
 	case *ast.BinaryExpr:
 		if v.Op == token.ADD {
 			a, ok := r.str(v.X)
@@ -222,6 +299,76 @@ func (r *pageReader) str(expr ast.Expr) (string, bool) {
 		return r.str(v.X)
 	}
 	return "", false
+}
+
+// packageConsts reads the string constants of a module-internal package
+// without compiling it. Anything it cannot resolve — a package outside the
+// module, a value that is not a string constant, a file it cannot parse —
+// leaves the constant unknown, so the caller keeps reporting the route as
+// illegal instead of guessing.
+func (r *pageReader) packageConsts(importPath string) (map[string]string, bool) {
+	if consts, ok := r.packages[importPath]; ok {
+		return consts, consts != nil
+	}
+	if r.loading[importPath] {
+		return nil, false
+	}
+	dir, ok := r.moduleDir(importPath)
+	if !ok {
+		r.packages[importPath] = nil
+		return nil, false
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		r.packages[importPath] = nil
+		return nil, false
+	}
+	r.loading[importPath] = true
+	defer delete(r.loading, importPath)
+	consts := map[string]string{}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		if match, err := build.Default.MatchFile(dir, name); err == nil && match {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		f, err := parser.ParseFile(r.fset, filepath.Join(dir, name), nil, parser.SkipObjectResolution)
+		if err != nil {
+			continue
+		}
+		saved := r.imports
+		r.imports = importsOf(f)
+		for _, decl := range f.Decls {
+			if d, ok := decl.(*ast.GenDecl); ok {
+				r.constsFrom(d, consts)
+			}
+		}
+		r.imports = saved
+	}
+	r.packages[importPath] = consts
+	return consts, true
+}
+
+// moduleDir turns an import path into the source directory this module holds
+// it in; a path outside the module has none.
+func (r *pageReader) moduleDir(importPath string) (string, bool) {
+	if r.module == "" || r.dir == "" {
+		return "", false
+	}
+	if importPath == r.module {
+		return r.dir, true
+	}
+	rest, ok := strings.CutPrefix(importPath, r.module+"/")
+	if !ok {
+		return "", false
+	}
+	return filepath.Join(r.dir, filepath.FromSlash(rest)), true
 }
 
 func (r *pageReader) group(expr ast.Expr) (mount, bool) {
